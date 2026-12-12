@@ -36,6 +36,13 @@ rsync -az --delete \
 # box. Without it the operator's very next step fails on a missing file.
 rsync -az --delete -e "ssh -i $KEY -o IdentitiesOnly=yes" \
   "$PROJECT/deploy/" "$REMOTE:$DEST/deploy/"
+# server.json is the manifest the discovery routes build the server card from —
+# app/discovery.py reads it at request time — so it has to be on the box. Without it
+# /.well-known/mcp/server-card.json answers 503 while /mcp carries on perfectly, which
+# is precisely the half-broken state a /healthz check would never notice.
+[ -f "$PROJECT/server.json" ] || { echo "!! $PROJECT/server.json is missing; the discovery routes need it"; exit 1; }
+rsync -az -e "ssh -i $KEY -o IdentitiesOnly=yes" \
+  "$PROJECT/server.json" "$REMOTE:$DEST/server.json"
 
 echo "==> venv (built on the VPS, with its own python)"
 rsync -az -e "ssh -i $KEY -o IdentitiesOnly=yes" \

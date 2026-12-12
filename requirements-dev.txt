@@ -2,3 +2,7 @@
 -r requirements.txt
 pytest==9.2.0
 pytest-asyncio==1.5.0
+# The discovery tests validate the server card against the official Server Card
+# schema. It arrives transitively today; pinned here because a test importing it
+# directly should not be at the mercy of which dependency happens to bring it.
+jsonschema==4.26.0

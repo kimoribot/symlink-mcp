@@ -24,7 +24,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.responses import JSONResponse
 
-from . import config, counts, tools
+from . import config, counts, discovery, tools
 
 NAME = "io.github.kimoribot/symlink-data"
 VERSION = "1.0.0"
@@ -98,6 +98,9 @@ def build() -> MCPServer:
         website_url="https://symlink.online/api",
     )
     tools.register(mcp)
+    # The public discovery documents (server card, mcp.json, ai-catalog, robots.txt).
+    # Read-only, unauthenticated, and derived from server.json — see discovery.py.
+    discovery.register(mcp)
 
     @mcp.custom_route("/healthz", methods=["GET"])
     async def healthz(request):  # noqa: ARG001 — Starlette always passes the request
