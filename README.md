@@ -10,6 +10,7 @@ it and gets a free key.
 - Endpoint: `https://mcp.symlink.online/mcp` (streamable HTTP)
 - Registry listing: `io.github.kimoribot/symlink-data` on
   [registry.modelcontextprotocol.io](https://registry.modelcontextprotocol.io)
+- Server card: `https://mcp.symlink.online/.well-known/mcp/server-card.json`
 - Health: `https://mcp.symlink.online/healthz`
 
 ## Bring your own key
@@ -35,6 +36,25 @@ A key is free, instant, no card, 100 requests a day:
 <https://symlink.online/api#keyform>. Past that, Plus is $5/mo at
 <https://symlink.online/api#pricing>. When a caller hits the limit the tool error
 says exactly that, with both links, so an agent can tell a human what to do.
+
+## Discovery, before you connect
+
+Public, unauthenticated, no counters touched — so a client or a person can find this
+server without being told where it is:
+
+| Path | |
+| --- | --- |
+| `/.well-known/mcp/server-card.json` | the MCP Server Card ([SEP-2127](https://modelcontextprotocol.io/seps/2127-mcp-server-cards.md)) |
+| `/mcp/server-card` | the same card at the path SEP-2127 reserves |
+| `/.well-known/mcp.json` | the client-config shape, with the key requirement spelled out |
+| `/.well-known/ai-catalog.json` | AI Catalog v0.9 entry pointing at the card |
+| `/robots.txt` | `User-agent: *` / `Allow: /` (Cloudflare prepends its own zone policy) |
+
+Every one of them is generated from `server.json`, the same manifest that gets
+published to the registry, so the card and the registry listing cannot drift. The
+card deliberately lists no tools — SEP-2127 excludes primitives because a static
+list would drift from what `tools/list` actually returns. See `app/discovery.py` for
+why each field is where it is.
 
 ## The twelve tools
 
@@ -64,13 +84,14 @@ this server passes them through untouched.
 
 ```
 app/main.py       the ASGI app: /mcp and /healthz
+app/discovery.py  the public discovery documents, generated from server.json
 app/tools.py      the twelve tools
 app/upstream.py   the one httpx call, and how its failures become agent-readable errors
 app/config.py     settings, all with working defaults
 app/counts.py     count-only logging — never a key, never an argument
 tests/            offline; a fake upstream stands in for symlink.online
 deploy/           deploy.sh (unprivileged) + provision_root.sh + mcp.service (root)
-server.json       what the MCP Registry listing says
+server.json       the MCP Registry listing, and the single source the card is built from
 ```
 
 ## Develop

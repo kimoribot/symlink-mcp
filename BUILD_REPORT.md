@@ -3,27 +3,220 @@
 Built 2026-12-12 against `briefs/2026-12-12-mcp-registry.md`. This file says what
 was run and what was not. Anything claimed here was watched happening.
 
-## Where it ended up
+**Two rounds, same day.** The first (below, "First build") built the server and
+published the registry listing, when `mcp.symlink.online` did not resolve yet. The
+second ("Discovery files") added the public discovery documents and ran against the
+now-live host. Several lines in the first round were true when written and are now
+out of date; each is marked `[superseded]` rather than quietly rewritten.
+
+## Where it stands now (Dec 12 2026, after both rounds)
 
 | Piece | State |
 | --- | --- |
 | `projects/mcp-server` — app, 12 tools, tests, deploy files | done, committed on `main` |
-| Offline test suite | 28 passed |
-| App + venv on the VPS (`/home/symlink/mcp`) | deployed by `deploy/deploy.sh`, answers `/healthz` 200 on `127.0.0.1:8063` |
-| `mcp.service` (systemd) | **written, not installed** — root step, the operator's |
-| Caddy block for `mcp.symlink.online` | **written, not applied** — root step, the operator's |
-| DNS record | **not created** — operator's, deliberately |
-| Registry listing `io.github.kimoribot/symlink-data@1.0.0` | **published, `active`, `isLatest: true`** |
+| Offline test suite | **49 passed**, no network |
+| App + venv on the VPS (`/home/symlink/mcp`) | deployed by `deploy/deploy.sh` |
+| `mcp.service` (systemd) | **installed, `enabled`, `active`** — the operator ran the root step |
+| Caddy block for `mcp.symlink.online` | **applied** — `https://` answers with a real certificate |
+| DNS record | **created** — `mcp.symlink.online` resolves, through Cloudflare |
+| `https://mcp.symlink.online/mcp` | **live** — `tools/list` returns 12 tools over public TLS |
+| Registry listing `io.github.kimoribot/symlink-data@1.0.0` | published, `active`, `isLatest: true` |
+| Discovery files (card, mcp.json, ai-catalog, robots) | **live and verified**, see below |
 
-**The one thing that does not work yet:** `https://mcp.symlink.online/mcp` does not
-resolve. `mcp.symlink.online` has no DNS record anywhere — confirmed against
-1.1.1.1 and 8.8.8.8 — because creating it is the operator's step and the brief
-forbids me from doing it. So the listing is live and points at a name that does not
-answer yet. Two operator steps fix it, in this order:
+## Discovery files (Dec 12 2026, `briefs/2026-12-12-mcp-discovery-files.md`)
+
+External clients were probing standard discovery endpoints and getting 404. Five
+public unauthenticated GET routes now answer them, all generated from `server.json`:
+
+| Route | What it is |
+| --- | --- |
+| `/.well-known/mcp/server-card.json` | the MCP Server Card (SEP-2127, **Final**) |
+| `/mcp/server-card` | the same bytes at the location SEP-2127 actually reserves |
+| `/.well-known/mcp.json` | the client-config shape clients probe for |
+| `/.well-known/ai-catalog.json` | AI Catalog v0.9 entry pointing at the card |
+| `/robots.txt` | permissive two lines (see the Cloudflare note) |
+
+### What the spec said, where it differed from the brief
+
+I read the spec before writing fields, and it overrode the brief in four places. The
+brief said "do not guess fields", so the spec won each time:
+
+- **The card's schema is not the registry's `server.schema.json`.** SEP-2127 is Final
+  but keeps its normative wire format in the extension repo
+  (`modelcontextprotocol/ext-server-card`, `schema.json`). Required there:
+  `$schema`, `name`, `description`, `version`. Optional: `title`, `websiteUrl`,
+  `remotes`, `icons`, `repository`, `_meta`. So the field is **`websiteUrl`**, not the
+  `website_url` the brief listed, and `$schema` must be exactly
+  `https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json` — its
+  pattern rejects the date-versioned form `server.json` uses.
+- **There is no auth field and no pricing field.** The schema's only place to say how
+  to authenticate is a remote's `headers`, so the key requirement is a real
+  `KeyValueInput` there (`Authorization`, `isSecret`, `value: "Bearer {api_key}"`,
+  `isRequired: false` — honest, because connecting and `tools/list` work keyless and
+  only `tools/call` needs a key). Pricing and the AI disclosure went into namespaced
+  `_meta`, which is what `_meta` is for. Inventing top-level `auth`/`pricing` keys
+  would have produced a document a strict validator rejects.
+- **Cards must not list tools.** SEP-2127 excludes primitives deliberately, because a
+  static tool list drifts from what a server serves. The card lists none; a test
+  asserts it stays that way.
+- **`.well-known` is the spec's *rejected* location.** `docs/discovery.md` lists it
+  under "Alternatives considered and not recommended"; what's reserved is
+  `<streamable-http-url>/server-card`, i.e. `/mcp/server-card` — which is also one of
+  the paths in the Dec 12 journal. Both are served, same bytes, same ETag.
+
+Two brief items I want on the record:
+
+- **`/.well-known/ai-catalog.json` was included**, because a real published spec does
+  exist: AI Catalog **v0.9 release candidate** (ai-catalog.io, `Agent-Card/ai-catalog`),
+  referenced normatively by SEP-2127, with the MCP entry shape spelled out
+  (`identifier`, `type: application/mcp-server-card+json`, `url`). It is a release
+  candidate, not final v1.0, so `specVersion` is `"0.9"` as that spec instructs. If
+  you'd rather not advertise a pre-final format, deleting one `custom_route` line in
+  `app/discovery.py` removes it and nothing else depends on it.
+- **`Content-Type` is negotiated rather than always `application/json`.** The brief
+  asked for `application/json` on all JSON routes; the spec's own interaction model is
+  that a client asks for `application/mcp-server-card+json` via `Accept` and the
+  server echoes it back. So: `application/json` by default (curl, browsers, health
+  checks — what the brief was protecting), the spec type when asked. Both are tested.
+
+### Verified, by running it against the public URL
+
+All from this laptop over public TLS, after `deploy/deploy.sh`:
+
+```
+/.well-known/mcp/server-card.json        200  application/json              2595B
+/mcp/server-card                         200  application/json              2595B
+/.well-known/mcp.json                    200  application/json               555B
+/.well-known/ai-catalog.json             200  application/json               287B
+/robots.txt                              200  text/plain; charset=utf-8     3282B
+```
+
+- **The served card validates against the official schema** — `jsonschema.validate`
+  against the schema fetched from the extension repo, run against the JSON that
+  `https://mcp.symlink.online/.well-known/mcp/server-card.json` actually returned.
+- **The card matches the live registry entry**, field for field, fetched from
+  `registry.modelcontextprotocol.io`: `name`, `description`, `version`, `title`,
+  `websiteUrl` and the remote URL all compare equal. That is the drift guarantee
+  demonstrated against the published record, not just against the local file. A test
+  pins the same equality against `server.json` on every run.
+- **`Accept: application/mcp-server-card+json` → `content-type:
+  application/mcp-server-card+json; charset=utf-8`**, with
+  `access-control-allow-origin: *` and `cache-control: public, max-age=3600`.
+- **`If-None-Match` → 304** through Cloudflare (it did not before; see the ETag bug).
+  The weakening was traced by asking the same question at each hop: uvicorn on loopback
+  sends `"103490…"`, Caddy (reached over TLS with `--resolve …:443:127.0.0.1` from the
+  VPS) passes it through unchanged, and Cloudflare returns `W/"103490…"`. So the weak
+  comparison is needed for the CDN, not the reverse proxy.
+- **`supportedProtocolVersions` is measured, not guessed.** Sending `initialize` at
+  each released version, the endpoint answers 2024-11-05, 2025-03-26, 2025-06-18 and
+  2025-11-25 as themselves, and answers **2025-11-25 when asked for 2026-07-28** —
+  that is a decline, so 2026-07-28 is not claimed. Re-checked through the public URL
+  after deploy, and a test re-measures it against the running app every run.
+- **`/mcp` is untouched.** `tools/list` over the public URL still returns the same 12
+  tools; `POST /mcp` behaviour, counters and key issuance are unchanged, and a test
+  asserts the discovery routes leave `counts` empty.
+- **Prices were checked against the live pricing page before being written down**:
+  Free $0 (100/day, 60/min), Plus **$5 a month** (10,000/day), Business **$49 a month**
+  (500,000/day). Enterprise is a conversation, so it is not in the card.
+- **A missing `server.json` cannot take the server down.** The manifest is read at
+  import and the failure is captured, so the discovery routes answer 503 while `/mcp`
+  carries on — tested. `deploy.sh` now rsyncs `server.json` and refuses to run without
+  it, and a test fails if that rsync is ever removed.
+
+### Three bugs found by running the deploy, not reading it
+
+All three were already on this box before this brief; the first was killing production.
+
+1. **`deploy.sh` was killing the live service on every deploy.** It asked "is
+   `mcp.service` installed?" with `systemctl cat mcp`, which has to read
+   `/etc/systemd/system/mcp.service` — and that file is `-rw------- root root`. As the
+   unprivileged `symlink` user the read fails *even while the unit is loaded and
+   running*, so the script took its "unit not installed yet" branch and ran
+   `pkill -f 'uvicorn app.main:app … --port 8063'` against the live process.
+   `Restart=always` brought it back in ~2s, which is the only reason nobody noticed;
+   the branch then reported a false `ORPHAN` when systemd's restarted process was
+   still holding the port. Now detected with `systemctl show mcp -p LoadState --value`
+   (verified: `loaded` for the real unit, `not-found` for a bogus one, no read access
+   needed), and the smoke branch refuses to touch a port it does not own.
+2. **The tool-count check had never run on a provisioned box.** It piped to
+   `.venv/bin/python` with no `cd`, so it died with `No such file or directory` and
+   `set -e` ended the deploy. Latent only because bug 1 meant that branch was never
+   reached. Now `$DEST/.venv/bin/python`; the deploy prints `tools advertised: 12`.
+3. **The card's ETag never validated in production.** I compared `If-None-Match` to the
+   ETag with `==`, but Cloudflare rewrites `"abc"` to `W/"abc"` on the way out, so a
+   client faithfully returning the validator it was given got a full 200 forever.
+   RFC 9110 §8.8.3 allows weak comparison; that's what it does now, and a test covers
+   the weak, list and `*` forms.
+
+### One thing that is not what it looks like
+
+`/robots.txt` returns 200 and my two lines **are** in it — at the very bottom. What
+comes back from the public URL is 3,282 bytes, because **Cloudflare's Managed
+Robots.txt is prepending its own policy** for the whole zone, including
+`Content-Signal: search=yes,ai-train=no,use=reference` and `Disallow: /` for
+GPTBot, ClaudeBot, CCBot, anthropic-ai and ~40 other training crawlers. So the
+effective robots.txt on `mcp.symlink.online` is not permissive for AI *training*
+crawlers, and most parsers take the first matching group, which is Cloudflare's.
+
+I left that alone: it is Kevin's zone-wide policy, it is set in the Cloudflare
+dashboard rather than in this repo, and it is arguably exactly what you want on an
+API host. It does not affect MCP clients — robots.txt governs crawlers, and nothing
+in the MCP discovery flow is a crawler. Flagging it because "tiny permissive file"
+was the brief's words and the public response is not that.
+
+### Not verified (discovery round)
+
+- **No real MCP client has read the card.** Claude Code, Cursor, Goose and the
+  official inspector have not been pointed at it. Everything used curl and
+  `jsonschema`. Whether a given client reads `.well-known`, the reserved
+  `/mcp/server-card`, or only the AI Catalog is each client's choice, and none of
+  that was observed.
+- **No registry or directory has re-read the listing** since the card went up, and no
+  crawler has been observed fetching it. The Dec 12 journal probes predate this work.
+- **The AI Catalog entry is unvalidated by any tool.** v0.9 publishes no JSON Schema
+  that I could find; the entry follows the prose spec and the example in
+  `docs/discovery.md`, and its `url` is checked to resolve, but nothing machine-checked
+  the document itself.
+- **`icons` and `repository` are absent on purpose.** There is no published icon URL
+  and no public git remote for this workspace, and inventing either would be a lie the
+  schema invites.
+- **The card's `description` differs in wording from the MCP `description` a client
+  sees on `initialize`.** `server.json` caps its description at 100 chars (registry
+  limit), so the card carries the short one and `app/main.py` carries the long one
+  that ends "Symlink builds with AI." Same facts, different length — but they are two
+  strings, and unifying them would change what `/mcp` advertises, which this brief
+  ruled out. The AI disclosure therefore reaches a card reader through
+  `_meta.<name>.builtWith` and the `mcp.json` note, not through the card description.
+- **Caching behaviour through Cloudflare's edge** (whether it honours
+  `max-age=3600` and serves 304s on its own) was not measured; only that the origin
+  and the CDN path agree on the validator.
+
+## First build (Dec 12 2026, `briefs/2026-12-12-mcp-registry.md`)
+
+### Where it ended up at the time
+
+| Piece | State then |
+| --- | --- |
+| `projects/mcp-server` — app, 12 tools, tests, deploy files | done, committed on `main` |
+| Offline test suite | 28 passed (31 by the time the discovery work started) |
+| App + venv on the VPS (`/home/symlink/mcp`) | deployed by `deploy/deploy.sh`, answers `/healthz` 200 on `127.0.0.1:8063` |
+| `mcp.service` (systemd) | written, not installed — `[superseded: installed and active]` |
+| Caddy block for `mcp.symlink.online` | written, not applied — `[superseded: applied, TLS working]` |
+| DNS record | not created — `[superseded: created, resolving through Cloudflare]` |
+| Registry listing `io.github.kimoribot/symlink-data@1.0.0` | published, `active`, `isLatest: true` |
+
+**The one thing that did not work yet** `[superseded: it works now]`:
+`https://mcp.symlink.online/mcp` did not resolve. `mcp.symlink.online` had no DNS
+record anywhere — confirmed against 1.1.1.1 and 8.8.8.8 — because creating it is the
+operator's step and the brief forbade me from doing it. So the listing was live and
+pointed at a name that did not answer yet. The two steps that fixed it:
 
 1. `sudo deploy/provision_root.sh` on the VPS (unit + Caddy block, then it proves both)
 2. one proxied Cloudflare A record for `mcp.symlink.online`, created **exactly once**
    — recreating a proxied name causes the multi-hour NXDOMAIN tombstone
+
+Both have since been done by the operator; `https://mcp.symlink.online/healthz` and
+`POST /mcp` were verified over public TLS during the discovery round.
 
 I published anyway rather than holding, because the brief names publishing as the
 deliverable and sequences it before DNS exists. That ordering is the only reason a
@@ -32,7 +225,7 @@ leaving it unpublished, since `mcp-publisher publish` is one command and was the
 stated goal. If you would rather it not be advertised until the name resolves:
 `mcp-publisher status` can move the version off `active`.
 
-## Verified, by running it
+### Verified, by running it (first build)
 
 **Every endpoint the tools use answers 200 live.** All 15 endpoint/parameter
 combinations were curled against `https://symlink.online` with a real key before
@@ -99,7 +292,7 @@ automation was used anywhere.
 **The file freeze held.** `git status projects/store/` is clean — `app/v1.py`,
 `app/datasets.py` and the Stripe webhook were read but never written.
 
-### A bug worth recording
+#### A bug worth recording
 
 `streamable_http_app(host="127.0.0.1")` silently turns on DNS rebinding protection
 with a one-host allow list, and answers **421 Misdirected Request** to anything
@@ -126,7 +319,7 @@ it rather than reading it:
   separate ssh call, and the after-check matches on the listening port instead of a
   process pattern.
 
-## Review round
+### Review round (first build)
 
 A separate review pass over the whole tree found ten issues; all ten are fixed and
 each has a note here so the reasoning survives. The two that would actually have
@@ -172,14 +365,22 @@ server has no credentials of its own to protect, so this is a capacity note rath
 than a flaw — but if MCP traffic ever grows, that shared source address is where it
 would first show up.
 
-## Not verified
+### Not verified (first build)
 
 - **`https://mcp.symlink.online/mcp` over the public URL.** No DNS, so never
   exercised. The listing's advertised URL is therefore unproven end to end.
+  `[superseded: proven during the discovery round — tools/list returns 12 tools over
+  public TLS, and initialize negotiates normally]`
 - **The systemd unit.** Not installed (root step). The VPS app was proven by running
   uvicorn manually as `symlink` on port 8063, so the unit's `ExecStart`, venv and
   hardening directives have never been executed by systemd.
+  `[superseded: systemd has been running it since; deploy.sh restarts it and proves
+  /mcp afterwards, and the hardening directives have held]`
 - **Caddy.** No block applied, no certificate issued, no TLS path tested.
+  `[superseded: applied. Verified by curling https://mcp.symlink.online with
+  --resolve …:443:127.0.0.1 from the VPS, so the request terminates in Caddy without
+  leaving the box: TLS handshake fine, and the card's strong ETag comes back
+  unchanged — it is Cloudflare that weakens it, not Caddy.]`
 - **A real MCP client.** Everything used curl JSON-RPC and the SDK's own shapes.
   Claude Code, Cursor or the official inspector have not connected.
 - **Subregistry propagation.** The official registry says `active`; the mirrors and
@@ -189,7 +390,7 @@ would first show up.
 - **Anything money-related.** No Stripe, no checkout, no charges — the brief makes
   this a distribution piece with no payments.
 
-## Notes on choices
+### Notes on choices (first build)
 
 - **The MCP Python SDK's own Starlette app, not FastAPI.** The brief allowed
   FastAPI; the SDK's `MCPServer.streamable_http_app()` is the reference transport
