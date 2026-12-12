@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# Deploy the Symlink Data API MCP server to the VPS. Runs entirely as the
+# unprivileged `symlink` user — the one-time root work is provision_root.sh.
+#
+# Three rules this exists to enforce, each learned the hard way on this box:
+#   - the venv is built ON THE VPS with the VPS python. A macOS-built venv rsynced
+#     over caused a 3-minute zonewatch outage.
+#   - after any restart, prove the service came back before walking away.
+#   - prove /mcp, not just /healthz. The streamable-HTTP transport answers 421 to a
+#     Host header it does not like, and /healthz is a plain route that never sees
+#     that check — so a loopback 200 on /healthz can sit next to a server that
+#     refuses every real tool call.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+PROJECT="$(dirname "$HERE")"
+VPS="${VPS_HOST:-178.104.191.79}"
+KEY="${VPS_KEY:-$PROJECT/../../.secrets/vps-deploy-key}"
+SSH="ssh -i $KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+REMOTE=symlink@$VPS
+DEST=/home/symlink/mcp
+PORT=8063
+HOSTNAME_PUBLIC=mcp.symlink.online
+
+[ -f "$KEY" ] || { echo "!! deploy key not found at $KEY"; exit 1; }
+
+echo "==> rsync app/ (never the venv, data or secrets)"
+$SSH "$REMOTE" "mkdir -p $DEST/secrets"
+rsync -az --delete \
+  --exclude '.venv' --exclude '__pycache__' --exclude '.git' \
+  --exclude 'data' --exclude 'secrets' --exclude 'tests' --exclude '.pytest_cache' \
+  -e "ssh -i $KEY -o IdentitiesOnly=yes" \
+  "$PROJECT/app/" "$REMOTE:$DEST/app/"
+
+echo "==> venv (built on the VPS, with its own python)"
+rsync -az -e "ssh -i $KEY -o IdentitiesOnly=yes" \
+  "$PROJECT/requirements.txt" "$REMOTE:$DEST/requirements.txt"
+if ! $SSH "$REMOTE" "test -x $DEST/.venv/bin/uvicorn"; then
+  echo "    creating .venv on the VPS"
+  $SSH "$REMOTE" "cd $DEST && python3 -m venv .venv && .venv/bin/pip install --quiet --upgrade pip"
+fi
+# Always install, not only when the venv is missing: a requirements.txt bump against
+# an existing venv is exactly the change a create-only check would silently skip.
+$SSH "$REMOTE" "cd $DEST && .venv/bin/pip install --quiet -r requirements.txt"
+
+echo "==> an empty env file, so the unit's EnvironmentFile always resolves"
+$SSH "$REMOTE" "test -f $DEST/secrets/mcp.env || printf '# put SYMLINK_ALLOWED_HOSTS / SYMLINK_UPSTREAM overrides here\n' > $DEST/secrets/mcp.env"
+
+echo "==> restart and prove it came back"
+if ! $SSH "$REMOTE" "systemctl cat mcp >/dev/null 2>&1"; then
+  # The unit is installed by provision_root.sh, which needs root, so on a fresh box
+  # it is not there yet. Prove what CAN be proved without root — that the venv
+  # built on this box actually starts the app and answers — and say plainly that
+  # provisioning is still pending, rather than failing or pretending.
+  echo "    mcp.service is not installed yet (that is provision_root.sh, as root)."
+  echo "    smoke-testing the VPS-built venv directly instead:"
+  SMOKE=$($SSH "$REMOTE" "cd $DEST && nohup .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port $PORT --proxy-headers >/tmp/mcp-smoke.log 2>&1 & echo \$! >/tmp/mcp-smoke.pid; sleep 6; curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$PORT/healthz; kill \$(cat /tmp/mcp-smoke.pid) 2>/dev/null; rm -f /tmp/mcp-smoke.pid")
+  CODE=$(printf '%s' "$SMOKE" | tail -1)
+  echo "    loopback /healthz (manual run): $CODE"
+  if [ "$CODE" != "200" ]; then
+    echo "!! the VPS venv cannot serve the app. Last lines:"
+    $SSH "$REMOTE" "tail -30 /tmp/mcp-smoke.log" || true
+    exit 1
+  fi
+  echo "==> app and VPS-built venv are in place and working."
+  echo "    STILL TO DO, as root: deploy/provision_root.sh (unit + Caddy block),"
+  echo "    then the Cloudflare A record — once, proxied, only after the Caddy block."
+  exit 0
+fi
+
+# No sudo on this box covers `systemctl restart mcp`, so fall back to killing
+# MainPID: the process runs as symlink, so symlink may signal it, and
+# Restart=always brings it straight back.
+$SSH "$REMOTE" "systemctl restart mcp 2>/dev/null || kill \$(systemctl show mcp -p MainPID --value) 2>/dev/null || true"
+sleep 3
+STATE=$($SSH "$REMOTE" "systemctl is-active mcp || true")
+echo "    mcp.service: $STATE"
+if [ "$STATE" != "active" ]; then
+  echo "!! not active — last log lines:"
+  $SSH "$REMOTE" "journalctl -u mcp -n 30 --no-pager || true"
+  exit 1
+fi
+
+CODE=$($SSH "$REMOTE" "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$PORT/healthz")
+echo "    loopback /healthz: $CODE"
+[ "$CODE" = "200" ] || { echo "!! app is not answering on $PORT"; $SSH "$REMOTE" "journalctl -u mcp -n 30 --no-pager || true"; exit 1; }
+
+echo "==> prove /mcp answers a real MCP request, with the public Host header"
+MCP_PROBE=$($SSH "$REMOTE" "curl -s -m 20 -o - -w '\n%{http_code}' -X POST http://127.0.0.1:$PORT/mcp \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -H 'Host: $HOSTNAME_PUBLIC' \
+  -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}'")
+MCP_CODE=$(printf '%s\n' "$MCP_PROBE" | tail -1)
+echo "    POST /mcp tools/list (Host: $HOSTNAME_PUBLIC): $MCP_CODE"
+if [ "$MCP_CODE" != "200" ]; then
+  echo "!! /mcp refused a request carrying the public Host header — a 421 here means"
+  echo "   DNS rebinding protection is on with the wrong allow list. /healthz passing"
+  echo "   does NOT mean the server works. See the SECURITY block in app/main.py."
+  $SSH "$REMOTE" "journalctl -u mcp -n 30 --no-pager || true"
+  exit 1
+fi
+# Counted on the VPS, where the body already is, so no portability games with
+# BSD head on the laptop this runs from.
+COUNT=$($SSH "$REMOTE" "curl -s -m 20 -X POST http://127.0.0.1:$PORT/mcp \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -H 'Host: $HOSTNAME_PUBLIC' \
+  -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}' \
+  | .venv/bin/python -c 'import json,sys; print(len(json.load(sys.stdin)[\"result\"][\"tools\"]))'")
+echo "    tools advertised: $COUNT"
+echo "==> deployed"

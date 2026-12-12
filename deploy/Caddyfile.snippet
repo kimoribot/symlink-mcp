@@ -1,0 +1,17 @@
+# Append to /etc/caddy/Caddyfile, then:
+#   runuser -u caddy -- caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+#   systemctl reload caddy        # reload, never restart
+#
+# Same shape as the unsent and zonewatch blocks: no tls line, so Caddy's ACME
+# auto-TLS issues the certificate once DNS resolves. Do NOT copy the
+# symlink.online block's @not_cloudflare origin-lock — that hardening is only
+# correct for a hostname whose Cloudflare SSL mode is known.
+#
+# No flushy / no buffering directive is needed: this server answers with plain
+# JSON (see JSON_RESPONSE in app/main.py), not a long-lived event stream. If that
+# ever flips to SSE, add `flush_interval -1` here or Caddy will buffer the stream.
+
+mcp.symlink.online {
+	encode gzip
+	reverse_proxy 127.0.0.1:8063
+}

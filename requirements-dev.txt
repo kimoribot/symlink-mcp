@@ -1,0 +1,4 @@
+# Test-only. The tests run offline against a fake upstream — no network, no keys.
+-r requirements.txt
+pytest==9.2.0
+pytest-asyncio==1.5.0

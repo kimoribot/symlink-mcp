@@ -1,0 +1,45 @@
+[Unit]
+Description=Symlink Data API — remote MCP server
+Documentation=https://symlink.online/api
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# The same unprivileged user the store, Zonewatch and Unsent run as. This service
+# has no reason for its own account: it writes nothing and holds no secrets.
+User=symlink
+Group=symlink
+WorkingDirectory=/home/symlink/mcp
+# The leading - means "fine if absent". Nothing is required to run this service —
+# every setting has a working default — so the file is here as a place to put an
+# override, not as a dependency.
+EnvironmentFile=-/home/symlink/mcp/secrets/mcp.env
+# Loopback only. Caddy is the only thing that talks to this, and it is on this box;
+# binding 0.0.0.0 would put an open proxy in front of the Data API on the public
+# interface for no reason.
+ExecStart=/home/symlink/mcp/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8063 --proxy-headers
+Restart=always
+RestartSec=2
+TimeoutStopSec=20
+# deploy.sh restarts this without root by killing MainPID and letting Restart
+# bring it back — the only unprivileged restart path on a box whose sudoers covers
+# nothing but symlink-store. It works because the process runs as symlink.
+#
+# Hardening notes. ProtectSystem=strict is safe because the service writes no files
+# at all — no data dir, no cache, no log — so unlike unsent it needs no
+# ReadWritePaths. ProtectHome is deliberately NOT set to read-only: the app, its
+# venv and its env file all live under /home/symlink, and an untested restriction
+# there is the kind of thing that costs an outage to discover. Python would also
+# want to try writing __pycache__.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

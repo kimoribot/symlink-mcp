@@ -1,0 +1,12 @@
+# Runtime only — tests use requirements-dev.txt, and deploy.sh installs just this.
+# Pinned exact, like the store does, so the venv built on the VPS is the venv that
+# was tested here.
+mcp==2.3.0
+uvicorn==0.56.0
+httpx==0.29.0
+# Pulled in by mcp; named here so an upgrade upstream cannot move them under us.
+pydantic==2.14.4
+starlette==1.10.0
+sse-starlette==3.7.1
+anyio==4.16.0
+certifi==2026.11.20

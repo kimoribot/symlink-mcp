@@ -1,0 +1,14 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.kimoribot/symlink-data",
+  "title": "Symlink Data API",
+  "description": "US weather, ZIP, geocoding, holidays, VINs, recalls, FX rates and tides. Bring your own free key.",
+  "version": "1.0.0",
+  "websiteUrl": "https://symlink.online/api",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://mcp.symlink.online/mcp"
+    }
+  ]
+}
