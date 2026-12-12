@@ -126,6 +126,52 @@ it rather than reading it:
   separate ssh call, and the after-check matches on the listening port instead of a
   process pattern.
 
+## Review round
+
+A separate review pass over the whole tree found ten issues; all ten are fixed and
+each has a note here so the reasoning survives. The two that would actually have
+cost someone time:
+
+- **`provision_root.sh` could not run at all.** It copies `$DEST/deploy/mcp.service`,
+  but `deploy.sh` only rsynced `app/` and `requirements.txt`, so `deploy/` never
+  existed on the box. The operator's very next step — the one `deploy.sh` itself
+  prints — would have died on a missing file. `deploy/` is rsynced now, and the run
+  above confirms it lands.
+- **`provision_root.sh` was not safe to re-run.** The Caddy block was appended
+  unconditionally, so a second run left two blocks for one name, `caddy validate`
+  failed, and `set -e` exited with the broken Caddyfile still on disk. Nothing would
+  reload it then — but the next `systemctl reload caddy` for zonewatch, unsent or the
+  store would fail hours later because of a half-finished mcp provisioning. It now
+  refuses to append twice and restores the backup if validation fails.
+
+Also fixed: `kill $(systemctl show mcp -p MainPID --value)` became `kill 0` when the
+unit was not running, which signals the whole process group and silently killed the
+ssh session instead of reporting the real failure; the smoke test deleted its own log
+before the failure branch tried to print it; `fx_rates` told agents the default base
+was EUR when the live API documents and returns **USD** (verified against
+`openapi.json` and a live call); `zip` and `station` rejected the unquoted numeric
+form their own descriptions advertise, and `country: null` failed outright; counts
+were bucketed by URL group so `weather_alerts` and `weather_forecast` shared one
+bucket while `/healthz` listed them separately; `SYMLINK_ALLOWED_HOSTS` built origins
+by prefixing `https://` onto everything, so a loopback entry could never match the
+`http://` origin a local inspector sends; the tool count was printed but never
+asserted; and the "no network" guarantee was one test's monkeypatch rather than a
+standing assertion — it is now an autouse fixture that fails every test if the fake
+upstream is not in place, verified by removing the injection and watching it fire.
+
+Two smaller things taken from the same review: responses are no longer pretty-printed
+with `indent=1`, which was roughly doubling the tokens an agent pays per call for no
+benefit, and `/healthz` now reports `config.UPSTREAM` instead of re-reading the
+environment with its own copy of the default, so it cannot lie about where traffic
+goes.
+
+One thing left deliberately alone: every call this server makes reaches the Data API
+from the VPS's IP, so the API's per-IP limits apply to all MCP traffic in aggregate
+rather than per caller. Per-key limits are what actually gate usage here, and the
+server has no credentials of its own to protect, so this is a capacity note rather
+than a flaw — but if MCP traffic ever grows, that shared source address is where it
+would first show up.
+
 ## Not verified
 
 - **`https://mcp.symlink.online/mcp` over the public URL.** No DNS, so never

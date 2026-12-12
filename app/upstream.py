@@ -67,7 +67,7 @@ def resolve_key(api_key: str | None, headers: Any) -> str:
     return ""
 
 
-async def fetch(path: str, key: str, params: dict[str, Any] | None = None) -> str:
+async def fetch(tool: str, path: str, key: str, params: dict[str, Any] | None = None) -> str:
     """GET `path` upstream with `key`, and hand back the JSON as text.
 
     Returns a JSON string rather than a dict on purpose: the upstream bodies are
@@ -75,14 +75,14 @@ async def fetch(path: str, key: str, params: dict[str, Any] | None = None) -> st
     validate an output schema for each tool. Every MCP client renders text.
     """
     if not key:
-        counts.record(_tool_of(path), counts.NO_KEY)
+        counts.record(tool, counts.NO_KEY)
         raise key_error()
 
     query = {k: v for k, v in (params or {}).items() if v is not None and v != ""}
     try:
         response = await client().get(path, params=query, headers={"X-API-Key": key})
     except httpx.TimeoutException:
-        counts.record(_tool_of(path), counts.OUTAGE)
+        counts.record(tool, counts.OUTAGE)
         # Deliberately does not promise the call was free. We gave up; the API may
         # still have answered and counted it. A connect error below is different —
         # there the request never arrived, so it certainly was not charged.
@@ -92,13 +92,12 @@ async def fetch(path: str, key: str, params: dict[str, Any] | None = None) -> st
             "https://symlink.online/api shows what is up."
         ) from None
     except httpx.HTTPError:
-        counts.record(_tool_of(path), counts.OUTAGE)
+        counts.record(tool, counts.OUTAGE)
         raise ToolError(
             "Could not reach the Symlink Data API at " + config.UPSTREAM
             + ". The request never arrived, so it was not charged to your key. Try again shortly."
         ) from None
 
-    tool = _tool_of(path)
     status = response.status_code
 
     if status == 200:
@@ -157,25 +156,23 @@ def _upstream_error(response: httpx.Response) -> str:
 
 def _pretty(response: httpx.Response) -> str:
     try:
-        return json.dumps(response.json(), indent=1, ensure_ascii=False)
+        return json.dumps(response.json(), ensure_ascii=False)
     except ValueError:
         return response.text
 
 
-def _tool_of(path: str) -> str:
-    """Count bucket name from the upstream path, e.g. /v1/zip/80202 -> zip."""
-    parts = [p for p in path.split("/") if p]
-    return parts[1] if len(parts) > 1 and parts[0] == "v1" else (parts[0] if parts else "unknown")
-
-
-def segment(value: str, pattern: str, label: str) -> str:
+def segment(value: Any, pattern: str, label: str) -> str:
     """A value going into a URL path segment, checked before it gets there.
 
     The upstream validates too, but a path segment is the one place a caller's
     string could change which endpoint we hit at all (`..`, a `?`, a `#`), so it
     is checked here rather than trusted downstream.
+
+    Accepts an int as well as a str: the tool descriptions show `e.g. 80202` and
+    `e.g. 8419317`, and an agent that passes those unquoted should get the friendly
+    copy below, not a pydantic internals dump.
     """
-    clean = (value or "").strip()
+    clean = str(value if value is not None else "").strip()
     if len(clean) > config.SAFE_PATH_SEGMENT or not re.fullmatch(pattern, clean):
         raise ToolError(f"{label} is not in the right form. Expected {pattern}.")
     return quote(clean, safe="")

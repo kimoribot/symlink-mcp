@@ -165,9 +165,37 @@ async def test_a_dead_upstream_is_a_message_not_a_traceback(mcp, monkeypatch):
     # Straight through fetch(), since the transport-level failure never becomes a response.
     from mcp.server.mcpserver.exceptions import ToolError
     with pytest.raises(ToolError) as exc:
-        await up.fetch("/v1/zip/80202", "0" * 32)
+        await up.fetch("zip_lookup", "/v1/zip/80202", "0" * 32)
     assert "Could not reach" in str(exc.value)
-    assert counts.snapshot().get("zip.outage") == 1
+    assert counts.snapshot().get("zip_lookup.outage") == 1
+
+
+# ---------- what agents actually send ----------
+
+async def test_arguments_the_descriptions_show_as_numbers_are_accepted(mcp, fake):
+    """`e.g. 80202` and `e.g. 8419317` are in the tool descriptions, so an agent
+    that passes them unquoted must work, not get a pydantic internals dump."""
+    await mcp.call_ok("zip_lookup", {"zip": 80202, "api_key": "0" * 32})
+    assert fake.last().url.path == "/v1/zip/80202"
+    await mcp.call_ok("tide_predictions", {"station": 8419317, "api_key": "0" * 32})
+    assert dict(httpx.QueryParams(fake.last().url.query))["station"] == "8419317"
+
+
+async def test_an_explicit_null_for_an_optional_does_not_hard_fail(mcp, fake):
+    """Clients routinely send null for everything they did not fill in."""
+    await mcp.call_ok("holidays", {"country": None, "year": None, "api_key": "0" * 32})
+    assert fake.last().url.path == "/v1/holidays/us"
+
+
+async def test_counts_are_keyed_by_tool_not_by_url_group(mcp, fake):
+    """weather_alerts and weather_forecast share a URL prefix but must not share a
+    count bucket, or /healthz cannot say which of the two broke."""
+    await mcp.call_ok("weather_alerts", {"state": "CO", "api_key": "0" * 32})
+    await mcp.call_ok("weather_forecast", {"lat": 1.0, "lon": 2.0, "api_key": "0" * 32})
+    tally = counts.snapshot()
+    assert tally.get("weather_alerts.ok") == 1
+    assert tally.get("weather_forecast.ok") == 1
+    assert "weather.ok" not in tally
 
 
 # ---------- path segments ----------
@@ -204,7 +232,7 @@ async def test_logs_and_healthz_never_contain_a_key(mcp, fake, capsys):
     assert secret not in health.text
     assert secret not in logged
     assert secret not in "".join(f"{k} {v}\n" for k, v in counts.snapshot().items())
-    assert "tool=zip ok" in logged and "rate_limited" in logged
+    assert "tool=zip_lookup ok" in logged and "rate_limited" in logged
 
 
 async def test_counts_separate_ok_error_and_rate_limit(mcp, fake):
@@ -215,10 +243,10 @@ async def test_counts_separate_ok_error_and_rate_limit(mcp, fake):
     await mcp.call("zip_lookup", {"zip": "80202", "api_key": "0" * 32})
     await mcp.call("zip_lookup", {"zip": "80202"})  # no key
     tally = counts.snapshot()
-    assert tally["zip.ok"] == 1
-    assert tally["zip.rate_limited"] == 1
-    assert tally["zip.err"] == 1
-    assert tally["zip.no_key"] == 1
+    assert tally["zip_lookup.ok"] == 1
+    assert tally["zip_lookup.rate_limited"] == 1
+    assert tally["zip_lookup.err"] == 1
+    assert tally["zip_lookup.no_key"] == 1
 
 
 # ---------- transport ----------

@@ -56,7 +56,7 @@ def register(mcp) -> None:
         Returns alert headlines, severity, urgency and the hours each one runs.
         """
         return await upstream.fetch(
-            "/v1/weather/alerts", upstream.resolve_key(api_key, context.headers),
+            "weather_alerts", "/v1/weather/alerts", upstream.resolve_key(api_key, context.headers),
             {"state": state, "lat": lat, "lon": lon})
 
     @mcp.tool()
@@ -76,19 +76,19 @@ def register(mcp) -> None:
         them. Returns temperature, wind, precipitation and pressure per hour.
         """
         return await upstream.fetch(
-            "/v1/weather/point", upstream.resolve_key(api_key, context.headers),
+            "weather_forecast", "/v1/weather/point", upstream.resolve_key(api_key, context.headers),
             {"lat": lat, "lon": lon, "hours": hours, "units": units, "model": model,
              "wind_unit": wind_unit})
 
     @mcp.tool()
     async def zip_lookup(
         context: Context,
-        zip: Annotated[str, Field(description="Five-digit U.S. ZIP code, e.g. 80202.")],
+        zip: Annotated[str | int, Field(description="Five-digit U.S. ZIP code, e.g. 80202.")],
         api_key: Key = None,
     ) -> str:
         """Turn a ZIP code into city, state, county and centre coordinates. Source: GeoNames."""
         return await upstream.fetch(
-            f"/v1/zip/{upstream.segment(zip, r'[0-9]{5}', 'ZIP code')}",
+            "zip_lookup", f"/v1/zip/{upstream.segment(zip, r'[0-9]{5}', 'ZIP code')}",
             upstream.resolve_key(api_key, context.headers))
 
     @mcp.tool()
@@ -101,7 +101,7 @@ def register(mcp) -> None:
     ) -> str:
         """Find every ZIP code that serves a city."""
         return await upstream.fetch(
-            "/v1/zip/search", upstream.resolve_key(api_key, context.headers),
+            "zip_search", "/v1/zip/search", upstream.resolve_key(api_key, context.headers),
             {"city": city, "state": state, "limit": limit})
 
     @mcp.tool()
@@ -117,19 +117,19 @@ def register(mcp) -> None:
         Use this before weather_forecast or tide_predictions, which take a lat and lon.
         """
         return await upstream.fetch(
-            "/v1/geocode", upstream.resolve_key(api_key, context.headers),
+            "geocode", "/v1/geocode", upstream.resolve_key(api_key, context.headers),
             {"q": q, "limit": limit})
 
     @mcp.tool()
     async def holidays(
         context: Context,
-        country: Annotated[str, Field(description="Two-letter country code, e.g. US or DE.")] = "us",
+        country: Annotated[str | None, Field(description="Two-letter country code, e.g. US or DE. Default US.")] = "us",
         api_key: Key = None,
         year: Annotated[int | None, Field(description="Year, e.g. 2026. Default is this year.", ge=1970, le=2100)] = None,
     ) -> str:
         """Public holidays for a country, with dates and names. Default country is the US."""
         return await upstream.fetch(
-            f"/v1/holidays/{upstream.segment(country or 'us', r'[A-Za-z]{2}', 'Country code')}",
+            "holidays", f"/v1/holidays/{upstream.segment(country or 'us', r'[A-Za-z]{2}', 'Country code')}",
             upstream.resolve_key(api_key, context.headers), {"year": year})
 
     @mcp.tool()
@@ -140,7 +140,7 @@ def register(mcp) -> None:
     ) -> str:
         """Decode a VIN into make, model, year, body style, engine and plant. Source: NHTSA vPIC."""
         return await upstream.fetch(
-            f"/v1/vehicles/vin/{upstream.segment(vin, r'[A-Za-z0-9]{11,17}', 'VIN')}",
+            "vin_decode", f"/v1/vehicles/vin/{upstream.segment(vin, r'[A-Za-z0-9]{11,17}', 'VIN')}",
             upstream.resolve_key(api_key, context.headers))
 
     @mcp.tool()
@@ -153,18 +153,18 @@ def register(mcp) -> None:
     ) -> str:
         """Open recalls for a make, model and model year. Source: NHTSA."""
         return await upstream.fetch(
-            "/v1/vehicles/recalls", upstream.resolve_key(api_key, context.headers),
+            "vehicle_recalls", "/v1/vehicles/recalls", upstream.resolve_key(api_key, context.headers),
             {"make": make, "model": model, "year": year})
 
     @mcp.tool()
     async def fx_rates(
         context: Context,
         api_key: Key = None,
-        base: Annotated[str | None, Field(description="Three-letter currency code to price everything against, e.g. USD. Default is EUR, the ECB's own base.")] = None,
+        base: Annotated[str | None, Field(description="Three-letter currency code to price everything against, e.g. USD. Default is USD.")] = None,
     ) -> str:
         """Exchange rate table against one base currency. Source: ECB daily reference rates."""
         return await upstream.fetch(
-            "/v1/fx/latest", upstream.resolve_key(api_key, context.headers), {"base": base})
+            "fx_rates", "/v1/fx/latest", upstream.resolve_key(api_key, context.headers), {"base": base})
 
     @mcp.tool()
     async def fx_convert(
@@ -176,7 +176,7 @@ def register(mcp) -> None:
     ) -> str:
         """Convert an amount between two currencies at the ECB reference rate."""
         return await upstream.fetch(
-            "/v1/fx/convert", upstream.resolve_key(api_key, context.headers),
+            "fx_convert", "/v1/fx/convert", upstream.resolve_key(api_key, context.headers),
             {"from": from_currency, "to": to_currency, "amount": amount})
 
     @mcp.tool()
@@ -192,13 +192,13 @@ def register(mcp) -> None:
         You need a station id before tide_predictions will work. Source: NOAA CO-OPS.
         """
         return await upstream.fetch(
-            "/v1/tides/stations", upstream.resolve_key(api_key, context.headers),
+            "tide_stations", "/v1/tides/stations", upstream.resolve_key(api_key, context.headers),
             {"lat": lat, "lon": lon, "limit": limit})
 
     @mcp.tool()
     async def tide_predictions(
         context: Context,
-        station: Annotated[str, Field(description="NOAA station id, from tide_stations, e.g. 8419317.")],
+        station: Annotated[str | int, Field(description="NOAA station id, from tide_stations, e.g. 8419317.")],
         api_key: Key = None,
         date: Annotated[str | None, Field(description="First day as YYYY-MM-DD. Default today.")] = None,
         days: Annotated[int | None, Field(description="Days to predict.", ge=1, le=7)] = None,
@@ -206,6 +206,6 @@ def register(mcp) -> None:
     ) -> str:
         """Tide highs and lows at a NOAA station. Find station ids with tide_stations first."""
         return await upstream.fetch(
-            "/v1/tides/predictions", upstream.resolve_key(api_key, context.headers),
+            "tide_predictions", "/v1/tides/predictions", upstream.resolve_key(api_key, context.headers),
             {"station": upstream.segment(station, r"[A-Za-z0-9_-]{1,32}", "Station id"),
              "date": date, "days": days, "units": units})

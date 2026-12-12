@@ -21,16 +21,21 @@ REMOTE=symlink@$VPS
 DEST=/home/symlink/mcp
 PORT=8063
 HOSTNAME_PUBLIC=mcp.symlink.online
+EXPECTED_TOOLS=12
 
 [ -f "$KEY" ] || { echo "!! deploy key not found at $KEY"; exit 1; }
 
-echo "==> rsync app/ (never the venv, data or secrets)"
+echo "==> rsync app/ and deploy/ (never the venv, data or secrets)"
 $SSH "$REMOTE" "mkdir -p $DEST/secrets"
 rsync -az --delete \
   --exclude '.venv' --exclude '__pycache__' --exclude '.git' \
   --exclude 'data' --exclude 'secrets' --exclude 'tests' --exclude '.pytest_cache' \
   -e "ssh -i $KEY -o IdentitiesOnly=yes" \
   "$PROJECT/app/" "$REMOTE:$DEST/app/"
+# provision_root.sh copies the unit from $DEST/deploy/, so deploy/ has to be on the
+# box. Without it the operator's very next step fails on a missing file.
+rsync -az --delete -e "ssh -i $KEY -o IdentitiesOnly=yes" \
+  "$PROJECT/deploy/" "$REMOTE:$DEST/deploy/"
 
 echo "==> venv (built on the VPS, with its own python)"
 rsync -az -e "ssh -i $KEY -o IdentitiesOnly=yes" \
@@ -64,16 +69,21 @@ if ! $SSH "$REMOTE" "systemctl cat mcp >/dev/null 2>&1"; then
   #     literal `uvicorn app.main:app ...` from the nohup, which the pattern matches,
   #     so pkill kills its own shell and ssh dies with 255 and no output at all.
   $SSH "$REMOTE" "pkill -f 'uvicorn app[.]main:app --host 127.0.0.1 --port $PORT' 2>/dev/null; sleep 1; true"
-  SMOKE=$($SSH "$REMOTE" "cd $DEST; nohup .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port $PORT --proxy-headers >/tmp/mcp-smoke.log 2>&1 & echo \$! >/tmp/mcp-smoke.pid; sleep 6; curl -s -o /dev/null -w '%{http_code}\\n' http://127.0.0.1:$PORT/healthz; kill \$(cat /tmp/mcp-smoke.pid) 2>/dev/null; sleep 2; ss -ltn 2>/dev/null | grep -q \":$PORT \" && echo ORPHAN || echo CLEAN; rm -f /tmp/mcp-smoke.pid /tmp/mcp-smoke.log")
+  SMOKE=$($SSH "$REMOTE" "cd $DEST; nohup .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port $PORT --proxy-headers >/tmp/mcp-smoke.log 2>&1 & echo \$! >/tmp/mcp-smoke.pid; sleep 6; curl -s -o /dev/null -w '%{http_code}\\n' http://127.0.0.1:$PORT/healthz; curl -s -m 20 -X POST http://127.0.0.1:$PORT/mcp -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H 'Host: $HOSTNAME_PUBLIC' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}' | .venv/bin/python -c 'import json,sys; print(len(json.load(sys.stdin)[\"result\"][\"tools\"]))'; kill \$(cat /tmp/mcp-smoke.pid) 2>/dev/null; sleep 2; ss -ltn 2>/dev/null | grep -q \":$PORT \" && echo ORPHAN || echo CLEAN; rm -f /tmp/mcp-smoke.pid /tmp/mcp-smoke.log")
   CODE=$(printf '%s\n' "$SMOKE" | sed -n '1p')
+  COUNT=$(printf '%s\n' "$SMOKE" | sed -n '2p')
   TAIL=$(printf '%s\n' "$SMOKE" | tail -1)
   echo "    loopback /healthz (manual run): $CODE"
+  echo "    tools advertised (public Host header): $COUNT"
   echo "    smoke process cleanup: $TAIL"
+  [ "$COUNT" = "$EXPECTED_TOOLS" ] || { echo "!! expected $EXPECTED_TOOLS tools, got $COUNT"; exit 1; }
   if [ "$CODE" != "200" ]; then
     echo "!! the VPS venv cannot serve the app. Last lines:"
-    $SSH "$REMOTE" "tail -30 /tmp/mcp-smoke.log 2>/dev/null" || true
+    $SSH "$REMOTE" "tail -30 /tmp/mcp-smoke.log" || true
+    $SSH "$REMOTE" "rm -f /tmp/mcp-smoke.log" || true
     exit 1
   fi
+  $SSH "$REMOTE" "rm -f /tmp/mcp-smoke.log" 2>/dev/null || true
   [ "$TAIL" = "CLEAN" ] || echo "!! a smoke process survived on port $PORT — kill it by hand before installing the unit"
   echo "==> app and VPS-built venv are in place and working."
   echo "    STILL TO DO, as root: deploy/provision_root.sh (unit + Caddy block),"
@@ -84,7 +94,10 @@ fi
 # No sudo on this box covers `systemctl restart mcp`, so fall back to killing
 # MainPID: the process runs as symlink, so symlink may signal it, and
 # Restart=always brings it straight back.
-$SSH "$REMOTE" "systemctl restart mcp 2>/dev/null || kill \$(systemctl show mcp -p MainPID --value) 2>/dev/null || true"
+# MainPID is 0 when the unit is not running, and `kill 0` means "signal this whole
+# process group" — it would take the ssh session down and hide the real reason the
+# unit is not up. Only kill a PID that exists.
+$SSH "$REMOTE" 'systemctl restart mcp 2>/dev/null || { PID=$(systemctl show mcp -p MainPID --value); if [ -n "$PID" ] && [ "$PID" != 0 ]; then kill "$PID"; fi; }' || true
 sleep 3
 STATE=$($SSH "$REMOTE" "systemctl is-active mcp || true")
 echo "    mcp.service: $STATE"
@@ -120,4 +133,8 @@ COUNT=$($SSH "$REMOTE" "curl -s -m 20 -X POST http://127.0.0.1:$PORT/mcp \
   -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}' \
   | .venv/bin/python -c 'import json,sys; print(len(json.load(sys.stdin)[\"result\"][\"tools\"]))'")
 echo "    tools advertised: $COUNT"
+# The one number this script measures that means anything about the app's shape, so
+# compare it: a tool whose signature pydantic rejects fails to register while
+# /healthz and /mcp both still answer 200.
+[ "$COUNT" = "$EXPECTED_TOOLS" ] || { echo "!! expected $EXPECTED_TOOLS tools, got $COUNT"; exit 1; }
 echo "==> deployed"

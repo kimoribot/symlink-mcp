@@ -24,7 +24,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.responses import JSONResponse
 
-from . import counts, tools
+from . import config, counts, tools
 
 NAME = "io.github.kimoribot/symlink-data"
 VERSION = "1.0.0"
@@ -65,11 +65,20 @@ INSTRUCTIONS = (
 # Set SYMLINK_ALLOWED_HOSTS to a comma-separated list to turn it back on with an
 # explicit allow list (e.g. "mcp.symlink.online,127.0.0.1:*").
 _hosts = [h.strip() for h in os.environ.get("SYMLINK_ALLOWED_HOSTS", "").split(",") if h.strip()]
+# Origins are origins, not hosts: scheme is part of the match, so a bare host is not
+# a valid entry and prefixing https:// onto a loopback entry would never match the
+# http:// origin a local inspector actually sends. https for the public names,
+# http only for loopback, and a `:*` port wildcard is kept as the middleware expects.
+def _origin(host: str) -> str:
+    bare = host.split(":")[0]
+    scheme = "http" if bare in ("127.0.0.1", "localhost", "::1") else "https"
+    return f"{scheme}://{host}"
+
 SECURITY = (
     TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
         allowed_hosts=_hosts,
-        allowed_origins=[f"https://{h}" for h in _hosts],
+        allowed_origins=[_origin(h) for h in _hosts],
     )
     if _hosts
     else TransportSecuritySettings(enable_dns_rebinding_protection=False)
@@ -98,7 +107,7 @@ def build() -> MCPServer:
             "ok": True,
             "service": "symlink-data-mcp",
             "version": VERSION,
-            "upstream": os.environ.get("SYMLINK_UPSTREAM", "https://symlink.online").rstrip("/"),
+            "upstream": config.UPSTREAM,
             "tools": [t.name for t in listed],
             "counts": counts.snapshot(),
         })

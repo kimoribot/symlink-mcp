@@ -153,6 +153,22 @@ def _decode(response: httpx.Response) -> dict:
     return payload["result"]
 
 
+@pytest.fixture(autouse=True)
+def upstream_is_always_faked():
+    """The suite's real network isolation, asserted before every test.
+
+    A per-test socket block only protects its own test, so dropping the injection
+    above would let every other test quietly call the live API with whatever key
+    it passes — spending a stranger's 100/day quota and passing green. This runs
+    for every test and cannot be forgotten.
+    """
+    transport = getattr(upstream._client, "_transport", None)
+    assert isinstance(transport, httpx.MockTransport), (
+        "the upstream client is not the fake; a test would reach the real symlink.online"
+    )
+    yield
+
+
 @pytest.fixture
 def fake() -> FakeUpstream:
     from app import counts

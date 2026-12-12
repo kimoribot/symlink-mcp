@@ -24,20 +24,35 @@ systemctl daemon-reload
 systemctl enable --now mcp
 systemctl --no-pager --full status mcp | head -8
 
-# 2. Caddy site block — back up, append, validate, reload (never restart)
+# 2. Caddy site block — back up, append once, validate, restore-on-failure, reload.
+#
+# Two hazards here, both about what happens on a second run. Appending without a
+# guard leaves two blocks for the same name, which fails validation; and if
+# validation fails and the file is left as-is, the next `systemctl reload caddy`
+# for ANY other site on this box — zonewatch, unsent, the store — fails hours later
+# because of a half-finished mcp provisioning. So: never append twice, and put the
+# backup back if validation does not pass.
 BAK=/etc/caddy/Caddyfile.bak-$(date +%Y-%m-%d-%H%M)-pre-mcp
 cp -a /etc/caddy/Caddyfile "$BAK"
 echo "backed up Caddyfile to $BAK"
 
-cat >> /etc/caddy/Caddyfile <<'CADDY'
+if grep -q '^mcp\.symlink\.online[ {]' /etc/caddy/Caddyfile; then
+	echo "a mcp.symlink.online block is already present; not appending a second one"
+else
+	cat >> /etc/caddy/Caddyfile <<'CADDY'
 
 mcp.symlink.online {
 	encode gzip
 	reverse_proxy 127.0.0.1:8063
 }
 CADDY
+fi
 
-runuser -u caddy -- caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+if ! runuser -u caddy -- caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile; then
+	cp -a "$BAK" /etc/caddy/Caddyfile
+	echo "caddy validate FAILED — Caddyfile restored from $BAK so no other site is left broken"
+	exit 1
+fi
 systemctl reload caddy
 systemctl is-active caddy
 
