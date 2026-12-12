@@ -128,3 +128,10 @@ that file about the NXDOMAIN tombstone.
   to see.
 - No logs of who called what. `counts.py` records tool name and outcome only.
 - No key of our own, and no way to configure one.
+
+## Monitoring
+
+[![symlink.online: TLS, DMARC status](https://zonewatch.symlink.online/badge/symlink.online.svg)](https://zonewatch.symlink.online/report/symlink.online)
+
+This server's domain is watched by [Zonewatch](https://zonewatch.symlink.online) — expiry, TLS and
+email-security status, checked continuously.
