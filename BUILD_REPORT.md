@@ -112,6 +112,20 @@ loopback only) and dropping `host=`. There is now a regression test that sends t
 public Host header and requires 200, and `deploy.sh` checks `/mcp` with that header
 rather than trusting `/healthz` alone.
 
+Two more, both in `deploy.sh`'s pre-provisioning smoke test, both found by running
+it rather than reading it:
+
+- `cd $DEST && nohup uvicorn … &` backgrounds the whole list, so `$!` was the
+  subshell. Killing it orphaned uvicorn holding port 8063 — which would have made
+  the operator's `systemctl start` fail with address-in-use. A live orphan had to be
+  killed by hand; the script now uses `;` and checks the port is free afterwards.
+- Putting the port-clearing `pkill -f` in the same ssh command as the literal
+  `uvicorn app.main:app …` makes the pattern match its own shell, so pkill killed the
+  session and ssh returned 255 with no output at all. The bracket trick on the pattern
+  does not help, because the literal appears elsewhere on the same line. It is now a
+  separate ssh call, and the after-check matches on the listening port instead of a
+  process pattern.
+
 ## Not verified
 
 - **`https://mcp.symlink.online/mcp` over the public URL.** No DNS, so never

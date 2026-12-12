@@ -54,14 +54,27 @@ if ! $SSH "$REMOTE" "systemctl cat mcp >/dev/null 2>&1"; then
   # provisioning is still pending, rather than failing or pretending.
   echo "    mcp.service is not installed yet (that is provision_root.sh, as root)."
   echo "    smoke-testing the VPS-built venv directly instead:"
-  SMOKE=$($SSH "$REMOTE" "cd $DEST && nohup .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port $PORT --proxy-headers >/tmp/mcp-smoke.log 2>&1 & echo \$! >/tmp/mcp-smoke.pid; sleep 6; curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$PORT/healthz; kill \$(cat /tmp/mcp-smoke.pid) 2>/dev/null; rm -f /tmp/mcp-smoke.pid")
-  CODE=$(printf '%s' "$SMOKE" | tail -1)
+  # Two rules learned the hard way, both about this smoke test:
+  #   - `;` before nohup, not `&&`. `cd X && nohup cmd &` backgrounds the whole list,
+  #     so $! is the subshell; killing that orphans uvicorn holding the port, which
+  #     then makes the operator's `systemctl start` fail with address-in-use. An
+  #     orphan from the first version of this script had to be killed by hand.
+  #   - the port-clearing pkill must be its OWN ssh call. In one command line, the
+  #     bracket trick on the pattern is not enough: the same line also contains the
+  #     literal `uvicorn app.main:app ...` from the nohup, which the pattern matches,
+  #     so pkill kills its own shell and ssh dies with 255 and no output at all.
+  $SSH "$REMOTE" "pkill -f 'uvicorn app[.]main:app --host 127.0.0.1 --port $PORT' 2>/dev/null; sleep 1; true"
+  SMOKE=$($SSH "$REMOTE" "cd $DEST; nohup .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port $PORT --proxy-headers >/tmp/mcp-smoke.log 2>&1 & echo \$! >/tmp/mcp-smoke.pid; sleep 6; curl -s -o /dev/null -w '%{http_code}\\n' http://127.0.0.1:$PORT/healthz; kill \$(cat /tmp/mcp-smoke.pid) 2>/dev/null; sleep 2; ss -ltn 2>/dev/null | grep -q \":$PORT \" && echo ORPHAN || echo CLEAN; rm -f /tmp/mcp-smoke.pid /tmp/mcp-smoke.log")
+  CODE=$(printf '%s\n' "$SMOKE" | sed -n '1p')
+  TAIL=$(printf '%s\n' "$SMOKE" | tail -1)
   echo "    loopback /healthz (manual run): $CODE"
+  echo "    smoke process cleanup: $TAIL"
   if [ "$CODE" != "200" ]; then
     echo "!! the VPS venv cannot serve the app. Last lines:"
-    $SSH "$REMOTE" "tail -30 /tmp/mcp-smoke.log" || true
+    $SSH "$REMOTE" "tail -30 /tmp/mcp-smoke.log 2>/dev/null" || true
     exit 1
   fi
+  [ "$TAIL" = "CLEAN" ] || echo "!! a smoke process survived on port $PORT — kill it by hand before installing the unit"
   echo "==> app and VPS-built venv are in place and working."
   echo "    STILL TO DO, as root: deploy/provision_root.sh (unit + Caddy block),"
   echo "    then the Cloudflare A record — once, proxied, only after the Caddy block."
