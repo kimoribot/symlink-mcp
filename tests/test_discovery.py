@@ -123,6 +123,20 @@ async def test_the_card_negotiates_its_media_type_and_caches(disc):
     assert catalog.headers["content-type"].startswith(discovery.AI_CATALOG_MEDIA)
 
 
+async def test_a_weak_etag_from_a_cdn_still_answers_304(disc):
+    """RFC 9110 lets If-None-Match match weakly, and production needs it: Cloudflare
+    rewrites `"abc"` to `W/"abc"` on the way out (measured on mcp.symlink.online,
+    Dec 12 2026), so a client faithfully sending back the validator it was given hit
+    a full 200 every time against an exact string compare."""
+    strong = (await disc.get(CARD_PATHS[0])).headers["etag"]
+    for sent in (strong, f"W/{strong}", f'W/{strong}, "something-else"', "*"):
+        response = await disc.get(CARD_PATHS[0], headers={"If-None-Match": sent})
+        assert response.status_code == 304, f"If-None-Match: {sent} -> {response.status_code}"
+    for sent in ('"stale"', "W/\"stale\"", ""):
+        response = await disc.get(CARD_PATHS[0], headers={"If-None-Match": sent})
+        assert response.status_code == 200, f"{sent!r} should not match"
+
+
 async def test_discovery_routes_touch_no_counters(disc):
     """The brief says the tally is not to be disturbed: reading a card is not a call."""
     counts.reset()

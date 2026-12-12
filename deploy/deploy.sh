@@ -59,7 +59,15 @@ echo "==> an empty env file, so the unit's EnvironmentFile always resolves"
 $SSH "$REMOTE" "test -f $DEST/secrets/mcp.env || printf '# put SYMLINK_ALLOWED_HOSTS / SYMLINK_UPSTREAM overrides here\n' > $DEST/secrets/mcp.env"
 
 echo "==> restart and prove it came back"
-if ! $SSH "$REMOTE" "systemctl cat mcp >/dev/null 2>&1"; then
+# "Is the unit installed?" must not be asked with `systemctl cat`. provision_root.sh
+# installs /etc/systemd/system/mcp.service as root-owned 0600, so `cat` fails for the
+# unprivileged `symlink` user even while the unit is loaded and running — and this
+# branch then pkills whatever holds the port. On Dec 12 2026 that misread meant every
+# deploy killed the live mcp.service and smoke-tested a manual instance instead;
+# systemd's Restart=always brought it back within 2s, which is the only reason the
+# outage was invisible. LoadState is the question actually being asked, and it needs
+# no read access to the unit file.
+if [ "$($SSH "$REMOTE" "systemctl show mcp -p LoadState --value 2>/dev/null")" != "loaded" ]; then
   # The unit is installed by provision_root.sh, which needs root, so on a fresh box
   # it is not there yet. Prove what CAN be proved without root — that the venv
   # built on this box actually starts the app and answers — and say plainly that
@@ -75,6 +83,15 @@ if ! $SSH "$REMOTE" "systemctl cat mcp >/dev/null 2>&1"; then
   #     bracket trick on the pattern is not enough: the same line also contains the
   #     literal `uvicorn app.main:app ...` from the nohup, which the pattern matches,
   #     so pkill kills its own shell and ssh dies with 255 and no output at all.
+  # Never take over a port something already owns. This branch exists for a box where
+  # the unit has never been installed, so a bound port means that assumption is wrong
+  # and the pkill below would evict a live service to smoke-test a copy of it.
+  if $SSH "$REMOTE" "ss -ltn 2>/dev/null | grep -q ':$PORT '"; then
+    echo "!! mcp.service is not loaded, but port $PORT is already bound."
+    echo "   Refusing to kill whatever owns it. Find it first:"
+    $SSH "$REMOTE" "ss -ltnp 2>/dev/null | grep ':$PORT '" || true
+    exit 1
+  fi
   $SSH "$REMOTE" "pkill -f 'uvicorn app[.]main:app --host 127.0.0.1 --port $PORT' 2>/dev/null; sleep 1; true"
   SMOKE=$($SSH "$REMOTE" "cd $DEST; nohup .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port $PORT --proxy-headers >/tmp/mcp-smoke.log 2>&1 & echo \$! >/tmp/mcp-smoke.pid; sleep 6; curl -s -o /dev/null -w '%{http_code}\\n' http://127.0.0.1:$PORT/healthz; curl -s -m 20 -X POST http://127.0.0.1:$PORT/mcp -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H 'Host: $HOSTNAME_PUBLIC' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}' | .venv/bin/python -c 'import json,sys; print(len(json.load(sys.stdin)[\"result\"][\"tools\"]))'; kill \$(cat /tmp/mcp-smoke.pid) 2>/dev/null; sleep 2; ss -ltn 2>/dev/null | grep -q \":$PORT \" && echo ORPHAN || echo CLEAN; rm -f /tmp/mcp-smoke.pid /tmp/mcp-smoke.log")
   CODE=$(printf '%s\n' "$SMOKE" | sed -n '1p')
@@ -134,11 +151,15 @@ if [ "$MCP_CODE" != "200" ]; then
 fi
 # Counted on the VPS, where the body already is, so no portability games with
 # BSD head on the laptop this runs from.
+# $DEST/.venv, not .venv: this remote command has no `cd`, unlike the smoke test's,
+# so a relative path looked for a venv in symlink's home directory and the whole step
+# died with "No such file or directory" — hidden until Dec 12 2026, because the
+# LoadState bug above meant this branch was never reached on a provisioned box.
 COUNT=$($SSH "$REMOTE" "curl -s -m 20 -X POST http://127.0.0.1:$PORT/mcp \
   -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
   -H 'Host: $HOSTNAME_PUBLIC' \
   -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}' \
-  | .venv/bin/python -c 'import json,sys; print(len(json.load(sys.stdin)[\"result\"][\"tools\"]))'")
+  | $DEST/.venv/bin/python -c 'import json,sys; print(len(json.load(sys.stdin)[\"result\"][\"tools\"]))'")
 echo "    tools advertised: $COUNT"
 # The one number this script measures that means anything about the app's shape, so
 # compare it: a tool whose signature pydantic rejects fails to register while

@@ -275,12 +275,31 @@ def ai_catalog() -> dict[str, Any]:
     }
 
 
+def _etag_matches(header: str | None, etag: str) -> bool:
+    """Weak comparison, per RFC 9110 §8.8.3: If-None-Match matches whether or not
+    either side is weak. This matters in production, not just in theory — Cloudflare
+    rewrites `"abc"` to `W/"abc"` on the way out, so a client that faithfully sends
+    the validator back fails an exact string compare and eats a full 200 forever.
+    Measured through mcp.symlink.online on Dec 12 2026."""
+    if not header:
+        return False
+    if header.strip() == "*":
+        return True
+
+    def strip_weak(value: str) -> str:
+        value = value.strip()
+        return value[2:] if value[:2].upper() == "W/" else value
+
+    wanted = strip_weak(etag)
+    return any(strip_weak(part) == wanted for part in header.split(","))
+
+
 def _render(payload: dict[str, Any], request: Request, media: str) -> Response:
     """Serialize once, so the ETag is a hash of the exact bytes being sent."""
     body = json.dumps(payload, indent=2, ensure_ascii=False)
     etag = f'"{hashlib.sha256(body.encode("utf-8")).hexdigest()[:32]}"'
     headers = {**_CORS, **_CACHE, "ETag": etag}
-    if request.headers.get("if-none-match") == etag:
+    if _etag_matches(request.headers.get("if-none-match"), etag):
         return Response(status_code=304, headers=headers)
     # Starlette only appends a charset to a few known types; these documents are
     # written with ensure_ascii=False, so say utf-8 for the rest.
