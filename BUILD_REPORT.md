@@ -3,25 +3,160 @@
 Built 2026-12-12 against `briefs/2026-12-12-mcp-registry.md`. This file says what
 was run and what was not. Anything claimed here was watched happening.
 
-**Two rounds, same day.** The first (below, "First build") built the server and
+**Three rounds, same day.** The first (below, "First build") built the server and
 published the registry listing, when `mcp.symlink.online` did not resolve yet. The
 second ("Discovery files") added the public discovery documents and ran against the
-now-live host. Several lines in the first round were true when written and are now
-out of date; each is marked `[superseded]` rather than quietly rewritten.
+now-live host. The third ("Self-serve key") added `request_api_key`, so a client can
+get a key without leaving the session. Several lines in the first round were true when
+written and are now out of date; each is marked `[superseded]` rather than quietly
+rewritten.
 
-## Where it stands now (Dec 12 2026, after both rounds)
+## Where it stands now (Dec 12 2026, after all three rounds)
 
 | Piece | State |
 | --- | --- |
-| `projects/mcp-server` — app, 12 tools, tests, deploy files | done, committed on `main` |
-| Offline test suite | **49 passed**, no network |
+| `projects/mcp-server` — app, 13 tools, tests, deploy files | done, committed on `main` |
+| Offline test suite | **64 passed**, no network |
 | App + venv on the VPS (`/home/symlink/mcp`) | deployed by `deploy/deploy.sh` |
 | `mcp.service` (systemd) | **installed, `enabled`, `active`** — the operator ran the root step |
 | Caddy block for `mcp.symlink.online` | **applied** — `https://` answers with a real certificate |
 | DNS record | **created** — `mcp.symlink.online` resolves, through Cloudflare |
-| `https://mcp.symlink.online/mcp` | **live** — `tools/list` returns 12 tools over public TLS |
+| `https://mcp.symlink.online/mcp` | **live** — `tools/list` returns 13 tools over public TLS |
 | Registry listing `io.github.kimoribot/symlink-data@1.0.0` | published, `active`, `isLatest: true` |
 | Discovery files (card, mcp.json, ai-catalog, robots) | **live and verified**, see below |
+| Public mirror `github.com/kimoribot/symlink-mcp` | `origin` of this checkout; pushed with each round |
+
+## Self-serve key (Dec 12 2026, `briefs/2026-12-12-mcp-selfserve-key-tool.md`)
+
+The channel was warm and dead-ending. 152 `POST /mcp` in the 6h before this round, and
+**zero** tool calls with a key: every keyless call returned "free at
+https://symlink.online/api#keyform", which is a web form, which an agent cannot fill.
+The session ended there.
+
+`request_api_key(email, purpose)` now proxies the store's own
+`POST /v1/keys/request`, so a client gets a working key in the tool result and can
+call a data tool on the next message.
+
+### Why a proxy and not a mint
+
+The store already had the endpoint, the caps and the log. Proxying means every limit
+stays the store's to decide — at most **2 active free keys per email**, a
+**per-address** request limit, a **global cap of 50 keys issued per UTC day**, and its
+`{email, purpose, at}` log of every request. This server cannot be talked into issuing
+more than the store would have, and it does not become a second place keys come from
+with a second set of limits to keep honest. No store code was touched.
+
+The store's refusal bodies are passed through rather than rewritten, including the
+fields beside the headline: `limit` and `help` are the store's own number and its own
+way out (an account, or `/help` for a lost key), and a generic "call failed" would
+throw away the only actionable part. `_refusal_detail` reads them; nothing here
+hardcodes a cap the store is free to change.
+
+### The honest cost of proxying, stated instead of hidden
+
+The store limits key requests **per source address** (5 an hour, read from
+`app/dataapi/limits.py` on the store). A browser hits that as itself. Every request
+this server makes leaves from the VPS, so **all MCP clients share one 5/hour budget**,
+and they also spend the same global 50/day pool the web form spends from.
+
+That is the store's limit doing its job, so it is not routed around: no `X-Forwarded-For`
+forgery (Cloudflare sets `CF-Connecting-IP` itself, which is what the store reads, so
+forging would not work anyway), and no second limiter bolted on here. What was added is
+the explanation, and the two different 429s get **different** advice because the useful
+answer is opposite:
+
+- per-address limit spent → the web form *is* the way out, there the cap is your own
+  connection again;
+- store-wide daily pool spent → the web form *cannot* help, it spends the same pool.
+
+### Counting, kept separate
+
+`counts.py` gained `key_issued` beside `no_key`. `/healthz` after the live-verify:
+
+```
+{"request_api_key.key_issued": 1, "all.key_issued": 1, "weather_forecast.ok": 3,
+ "all.ok": 4, "zip_search.ok": 1, "zip_search.no_key": 1, "all.no_key": 1}
+```
+
+`all.key_issued` is the number of keys this server caused to be issued — the only
+thing that distinguishes an MCP-issued key from a web-form one, since the store logs
+both identically. Deliberately **not** folded into `all.ok`, which has meant "a data
+call answered" since launch. A refused request is not counted as an issuance: it lands
+in `err` / `rate_limited` / `outage` under the same tool name.
+
+### Verified, by running it against the public URL
+
+All of it from the Mac over public TLS, after the deploy, not from the test suite:
+
+- `initialize` → `io.github.kimoribot/symlink-data` 1.0.0, protocol 2025-06-18, and
+  `instructions` contains `request_api_key`.
+- `tools/list` → **13** tools, `request_api_key` first, `required: ["email","purpose"]`.
+- `request_api_key` with `purpose` = `"mcp-live-verify-2026-12-12 (Claude Code, brief
+  selfserve-key-tool)"` → a 32-hex `key` (shown in full in the session, not repeated
+  here — it is a live key and this file is public), `"daily_limit": 100`, `"note":
+  "free key, 100 requests/day (UTC). Shown once — store it now."}`, plus the
+  `next_step` this server adds.
+- **that key on `weather_forecast`** (Denver, 3 h) → real NOAA HRRR 3 km, run
+  2026-12-12T21:00:00Z, steps with temperature 25.3 °F at 2026-12-13T01:00:00Z, wind
+  3.7 mph WNW; `source`/`license`/`fetched_at` passed through untouched.
+- **that key on `zip_search`** (Boulder CO) → `count: 11`, 80301/80302…, Boulder County.
+- keyless `zip_search` → error now names `request_api_key` *and* the form.
+- server card and `/.well-known/mcp.json`, fetched from outside → both mention
+  `request_api_key` and the 100/day free tier.
+- **the cap, live**: two more requests on the same test email — the second issued, the
+  third refused with `this email already has free keys | Each email can hold at most 2
+  active free keys. | Create an account at https://symlink.online/account …`. The
+  store's own words, limit and way out, through the proxy.
+- Before deploying, the same flow was run locally against the real store (not the
+  fake), because the fake is written by the same person who writes the parser.
+
+### Test keys this round created on the store
+
+Excludable by their `purpose` string, which is what the brief asked for:
+`mcp-live-verify-20261212@example.com` (2 keys, at its cap),
+`mcp-selfserve-probe@example.com` (1), `mcp-local-smoke@example.com` (1). All free
+tier, none used after issue. There is no public revoke-without-an-account path, so they
+sit until the store's own housekeeping.
+
+### Tests: 49 → 64
+
+Fifteen new, in `tests/test_mcp_server.py` (14) and `tests/test_discovery.py` (1):
+success and what it POSTs, a key used straight through on a data call, store refusal
+passthrough, the per-email cap, the two 429s told apart, a malformed email or blank
+purpose sending nothing, a 200 with no key in it not being called a success, no key
+material in stdout/healthz/counts, honest separate counting, a timeout saying no key
+arrived, the keyless error naming the tool, and the instructions and discovery docs
+naming the self-serve path.
+
+Four existing tests pinned "12 tools" and were **updated to 13, not removed**: the
+wiring-table list, the argument-shape loop, the healthz tool count, and the discovery
+test's `/mcp` count. Two of them got better while at it — the argument-shape loop now
+also asserts the key tool has *no* `api_key` argument (asking for a key must not
+require one), and the `/mcp` count now reads `EXPECTED_TOOLS` out of `deploy.sh` so the
+number the deploy refuses to finish without and the number the suite demands are one
+fact.
+
+One existing assertion was wrong in a way this round exposed:
+`assert "api_key" not in json.dumps(body)` on `/healthz` was always a loose way of
+saying "no key in here", and a tool *named* `request_api_key` set it off. It now checks
+for something key-shaped (`\b[0-9a-f]{32}\b`) and that counts are only `tool.status`
+tallies — which is what it meant.
+
+### Not verified (self-serve round)
+
+- **A real MCP client** driving the key flow. Everything here is curl JSON-RPC and the
+  SDK's own shapes; Claude Code, Cursor and the official inspector have not asked for a
+  key through this tool.
+- **The per-address limit firing.** The 429 copy is tested against the store's exact
+  body shape, but nobody has actually spent the VPS's 5/hour budget to watch it.
+- **Whether 5/hour is enough.** It is one number read from the store's source on Dec 12
+  2026. If MCP traffic grows, this is the first thing that will need a conversation with
+  the store side — not a limiter here.
+- **Registry listing text.** `server.json` was left alone on purpose, so the live
+  registry description still says "Bring your own free key" and does not mention the
+  tool. Changing it means a republish, and the card is generated from that file, so
+  editing it without republishing would put the card and the listing out of step —
+  exactly the drift the single-source design exists to prevent.
 
 ## Discovery files (Dec 12 2026, `briefs/2026-12-12-mcp-discovery-files.md`)
 
