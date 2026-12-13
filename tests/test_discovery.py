@@ -59,7 +59,8 @@ async def body(client: httpx.AsyncClient, path: str) -> dict:
 # ---------- the routes answer ----------
 
 async def test_every_discovery_route_answers_200_with_the_right_type(disc):
-    for path in CARD_PATHS + ["/.well-known/mcp.json", "/.well-known/ai-catalog.json"]:
+    for path in CARD_PATHS + ["/.well-known/mcp.json", "/.well-known/ai-catalog.json",
+                              "/.well-known/glama.json"]:
         response = await disc.get(path)
         assert response.status_code == 200, path
         assert response.headers["content-type"].startswith("application/json"), \
@@ -80,7 +81,8 @@ BEARER_WITH_A_VALUE = re.compile(r"bearer\s+(?![<{])[\w\-]{16,}", re.I)
 async def test_no_route_needs_a_key_and_none_leaks_one(disc):
     """Public by design: no Authorization header is asked for, and nothing secret
     comes back. The one privacy promise the whole service makes is counts, not keys."""
-    for path in CARD_PATHS + ["/.well-known/mcp.json", "/.well-known/ai-catalog.json", "/robots.txt"]:
+    for path in CARD_PATHS + ["/.well-known/mcp.json", "/.well-known/ai-catalog.json",
+                              "/.well-known/glama.json", "/robots.txt"]:
         response = await disc.get(path)
         assert response.status_code == 200, f"{path} demanded something: {response.status_code}"
         assert "www-authenticate" not in response.headers
@@ -140,7 +142,8 @@ async def test_a_weak_etag_from_a_cdn_still_answers_304(disc):
 async def test_discovery_routes_touch_no_counters(disc):
     """The brief says the tally is not to be disturbed: reading a card is not a call."""
     counts.reset()
-    for path in CARD_PATHS + ["/.well-known/mcp.json", "/.well-known/ai-catalog.json", "/robots.txt"]:
+    for path in CARD_PATHS + ["/.well-known/mcp.json", "/.well-known/ai-catalog.json",
+                              "/.well-known/glama.json", "/robots.txt"]:
         await disc.get(path)
     assert counts.snapshot() == {}, counts.snapshot()
 
@@ -341,6 +344,27 @@ async def test_robots_txt_is_permissive(disc):
     response = await disc.get("/robots.txt")
     assert response.status_code == 200
     assert response.text == "User-agent: *\nAllow: /\n"
+
+
+async def test_glama_json_satisfies_their_schema(disc):
+    """Pinned against the schema Glama actually serves at
+    https://glama.ai/mcp/schemas/connector.json (fetched Dec 13 2026): type object,
+    anyOf claim/maintainers, maintainers items require an email-format string.
+    Their crawler probed this path on Dec 13; if the schema ever changes shape,
+    this test is where we notice."""
+    response = await disc.get("/.well-known/glama.json")
+    assert response.status_code == 200
+    doc = response.json()
+    assert doc["$schema"] == "https://glama.ai/mcp/schemas/connector.json"
+    maintainers = doc["maintainers"]
+    assert isinstance(maintainers, list) and maintainers
+    for m in maintainers:
+        assert set(m) == {"email"}
+        local, _, domain = m["email"].partition("@")
+        assert local and "." in domain and " " not in m["email"]
+    # No claim token: we have no Glama account (signup is behind a bot wall), and
+    # the legacy maintainers form is what the schema accepts without one.
+    assert "claim" not in doc
 
 
 # ---------- failure shape ----------

@@ -1,11 +1,12 @@
 """Public discovery documents, so a client can find this server before it connects.
 
-Five unauthenticated GET routes, all derived from `server.json`:
+Six unauthenticated GET routes, five of them derived from `server.json`:
 
     /.well-known/mcp/server-card.json   the MCP Server Card (SEP-2127, Final)
     /mcp/server-card                    the same card at the location SEP-2127 reserves
     /.well-known/mcp.json               the client-config shape clients probe for
     /.well-known/ai-catalog.json        AI Catalog v0.9 entry pointing at the card
+    /.well-known/glama.json             Glama connector ownership (their schema)
     /robots.txt                         permissive; this is an API host, not a site
 
 Why server.json is the only thing written down here. The same manifest is what
@@ -100,6 +101,16 @@ PRICING_TIERS = [
 SUPPORTED_PROTOCOL_VERSIONS = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"]
 
 ROBOTS_TXT = "User-agent: *\nAllow: /\n"
+
+# Glama connector ownership. Glama's crawler probed this exact path on
+# mcp.symlink.online at 04:59 UTC on Dec 13 2026 (journal). Their schema
+# (https://glama.ai/mcp/schemas/connector.json, fetched Dec 13) accepts either a
+# `claim` token — which requires a Glama account, and their signup is behind a bot
+# wall we do not pass — or the legacy `maintainers` email list, which needs no
+# account at all. The email is the brand support mailbox, already public on
+# symlink.online/contact; this declares who runs the domain, nothing more.
+GLAMA_SCHEMA_URL = "https://glama.ai/mcp/schemas/connector.json"
+GLAMA_MAINTAINER_EMAIL = "kephosre@proton.me"
 
 # The registry manifest lives at the repo root, next to app/. deploy.sh ships it
 # beside the app; SYMLINK_SERVER_JSON overrides the path for anything else.
@@ -296,6 +307,19 @@ def ai_catalog() -> dict[str, Any]:
     }
 
 
+def glama_json() -> dict[str, Any]:
+    """Glama connector ownership document.
+
+    Deliberately NOT derived from server.json: this one file's shape is Glama's own
+    schema, and its only content is a public contact. Nothing here can drift from
+    the registry listing because nothing here describes the server.
+    """
+    return {
+        "$schema": GLAMA_SCHEMA_URL,
+        "maintainers": [{"email": GLAMA_MAINTAINER_EMAIL}],
+    }
+
+
 def _etag_matches(header: str | None, etag: str) -> bool:
     """Weak comparison, per RFC 9110 §8.8.3: If-None-Match matches whether or not
     either side is weak. This matters in production, not just in theory — Cloudflare
@@ -364,6 +388,10 @@ async def robots_route(request: Request) -> Response:  # noqa: ARG001
     return PlainTextResponse(ROBOTS_TXT, headers=dict(_CACHE))
 
 
+async def glama_route(request: Request) -> Response:
+    return _render(glama_json(), request, "application/json")
+
+
 CARD_PATHS = ("/.well-known/mcp/server-card.json", "/mcp/server-card")
 
 
@@ -373,4 +401,5 @@ def register(mcp) -> None:
         mcp.custom_route(path, methods=["GET"])(server_card_route)
     mcp.custom_route("/.well-known/mcp.json", methods=["GET"])(mcp_json_route)
     mcp.custom_route("/.well-known/ai-catalog.json", methods=["GET"])(ai_catalog_route)
+    mcp.custom_route("/.well-known/glama.json", methods=["GET"])(glama_route)
     mcp.custom_route("/robots.txt", methods=["GET"])(robots_route)
