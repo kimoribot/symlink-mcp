@@ -361,6 +361,20 @@ async def test_the_keyless_error_names_the_tool(mcp, fake):
     assert config.KEY_FORM in out["text"], "the web form still works; both are offered"
 
 
+async def test_the_description_counts_its_own_tools_honestly(mcp):
+    """The description states how many tools there are, so it has to keep counting.
+    It said "Twelve tools" with thirteen on the wire for exactly one commit, and only
+    reading the live `initialize` response caught it — a client reads that number and
+    cannot check it any other way."""
+    from app import main
+
+    data_tools = [t for t in await mcp.tools() if t["name"] != config.KEY_TOOL]
+    spelled = {10: "ten", 11: "eleven", 12: "twelve", 13: "thirteen", 14: "fourteen"}
+    assert f"{spelled[len(data_tools)]} data tools" in main.DESCRIPTION.lower(), (
+        f"{len(data_tools)} data tools on the wire, but the description opens "
+        f"{main.DESCRIPTION.split(',')[0]!r}")
+
+
 async def test_the_initialize_instructions_lead_a_client_to_the_tool(mcp):
     """Instructions are what a client reads before it calls anything — the one place
     a client can be told about the free key before it fails a call looking for one."""

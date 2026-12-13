@@ -30,7 +30,7 @@ NAME = "io.github.kimoribot/symlink-data"
 VERSION = "1.0.0"
 
 DESCRIPTION = (
-    "Twelve tools over the Symlink Data API: US weather alerts and hourly point "
+    "Twelve data tools over the Symlink Data API — US weather alerts and hourly point "
     "forecasts, ZIP code lookup and search, address geocoding, public holidays by "
     "country, VIN decoding, NHTSA vehicle recalls, ECB exchange rates with "
     "conversion, and NOAA tide stations and predictions. Every response carries its "

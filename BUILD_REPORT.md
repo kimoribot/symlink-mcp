@@ -16,7 +16,7 @@ rewritten.
 | Piece | State |
 | --- | --- |
 | `projects/mcp-server` — app, 13 tools, tests, deploy files | done, committed on `main` |
-| Offline test suite | **64 passed**, no network |
+| Offline test suite | **65 passed**, no network |
 | App + venv on the VPS (`/home/symlink/mcp`) | deployed by `deploy/deploy.sh` |
 | `mcp.service` (systemd) | **installed, `enabled`, `active`** — the operator ran the root step |
 | Caddy block for `mcp.symlink.online` | **applied** — `https://` answers with a real certificate |
@@ -118,15 +118,16 @@ Excludable by their `purpose` string, which is what the brief asked for:
 tier, none used after issue. There is no public revoke-without-an-account path, so they
 sit until the store's own housekeeping.
 
-### Tests: 49 → 64
+### Tests: 49 → 65
 
-Fifteen new, in `tests/test_mcp_server.py` (14) and `tests/test_discovery.py` (1):
+Sixteen new — 15 in `tests/test_mcp_server.py`, 1 in `tests/test_discovery.py`:
 success and what it POSTs, a key used straight through on a data call, store refusal
 passthrough, the per-email cap, the two 429s told apart, a malformed email or blank
 purpose sending nothing, a 200 with no key in it not being called a success, no key
 material in stdout/healthz/counts, honest separate counting, a timeout saying no key
-arrived, the keyless error naming the tool, and the instructions and discovery docs
-naming the self-serve path.
+arrived, the keyless error naming the tool, the instructions and discovery docs naming
+the self-serve path, the tool being listed first, and the description's stated tool
+count matching `tools/list`.
 
 Four existing tests pinned "12 tools" and were **updated to 13, not removed**: the
 wiring-table list, the argument-shape loop, the healthz tool count, and the discovery
@@ -135,6 +136,22 @@ also asserts the key tool has *no* `api_key` argument (asking for a key must not
 require one), and the `/mcp` count now reads `EXPECTED_TOOLS` out of `deploy.sh` so the
 number the deploy refuses to finish without and the number the suite demands are one
 fact.
+
+### A number that went stale mid-round, and the test that now stops it
+
+After the deploy, reading the live `initialize` response to check the AI disclosure
+turned up that `serverInfo.description` still opened "**Twelve** tools over the Symlink
+Data API" with thirteen on the wire. A client reads that number and has no other way to
+check it, so it is now "Twelve **data** tools" — accurate, since the thirteenth is not a
+data endpoint — and `test_the_description_counts_its_own_tools_honestly` derives the
+count from `tools/list` and fails if the prose disagrees. Checked both ways: it passes
+as shipped and fails when the description is set back to "Twelve tools", so it is not a
+test that can only ever pass.
+
+That check also corrected a claim from the first round. The AI disclosure is not at the
+top level of the `initialize` result — it is inside `serverInfo.description`, which is
+where a client does get it. Verified live: `serverInfo.description` contains "Symlink
+builds with AI.", and the server card and `mcp.json` each carry it too.
 
 One existing assertion was wrong in a way this round exposed:
 `assert "api_key" not in json.dumps(body)` on `/healthz` was always a loose way of
