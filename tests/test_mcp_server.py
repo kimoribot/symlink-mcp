@@ -121,7 +121,13 @@ async def test_the_argument_beats_the_header(mcp, fake):
 
 
 async def test_no_key_means_no_upstream_call_and_a_link_to_the_form(mcp, fake):
-    out = await mcp.call("zip_lookup", {"zip": "80202"})
+    """A tool outside the keyless trial (see app/trial.py) still stops at the wall.
+
+    This used to be zip_lookup, which is on the trial now: it answers keyless.
+    vin_decode is not — it calls NHTSA per query, so there is nothing cheap to
+    show and no key to charge, and the answer is the prompt with the form in it.
+    """
+    out = await mcp.call("vin_decode", {"vin": "1HGCM82633A004352"})
     assert out["is_error"]
     assert fake.requests == [], "must not spend a call before there is a key to charge"
     assert config.KEY_FORM in out["text"]
@@ -181,7 +187,7 @@ async def test_a_dead_upstream_is_a_message_not_a_traceback(mcp, monkeypatch):
     # Straight through fetch(), since the transport-level failure never becomes a response.
     from mcp.server.mcpserver.exceptions import ToolError
     with pytest.raises(ToolError) as exc:
-        await up.fetch("zip_lookup", "/v1/zip/80202", "0" * 32)
+        await up.fetch("zip_lookup", "/v1/zip/80202", "0" * 32, "203.0.113.9")
     assert "Could not reach" in str(exc.value)
     assert counts.snapshot().get("zip_lookup.outage") == 1
 
@@ -354,8 +360,12 @@ async def test_a_key_request_that_times_out_says_no_key_arrived(mcp, monkeypatch
 
 async def test_the_keyless_error_names_the_tool(mcp, fake):
     """The message an agent sees when it called a data tool with no key. It used to
-    end at a URL; now it names the tool that fixes it, in the same breath."""
-    out = await mcp.call("zip_lookup", {"zip": "80202"})
+    end at a URL; now it names the tool that fixes it, in the same breath.
+
+    geocode, not zip_lookup: zip_lookup answers keyless on the trial now, so it is
+    no longer a route to this message. See tests/test_trial.py for what it gets.
+    """
+    out = await mcp.call("geocode", {"q": "80202"})
     assert out["is_error"]
     assert config.KEY_TOOL in out["text"], out["text"]
     assert config.KEY_FORM in out["text"], "the web form still works; both are offered"
@@ -456,12 +466,14 @@ async def test_counts_separate_ok_error_and_rate_limit(mcp, fake):
     await mcp.call("zip_lookup", {"zip": "80202", "api_key": "0" * 32})
     fake.script(400, {"error": "bad"})
     await mcp.call("zip_lookup", {"zip": "80202", "api_key": "0" * 32})
-    await mcp.call("zip_lookup", {"zip": "80202"})  # no key
+    # geocode, not zip_lookup: a keyless zip_lookup is a trial call now, and a trial
+    # call is tallied as trial_ok/trial_denied, not no_key. See tests/test_trial.py.
+    await mcp.call("geocode", {"q": "80202"})  # no key, and outside the trial
     tally = counts.snapshot()
     assert tally["zip_lookup.ok"] == 1
     assert tally["zip_lookup.rate_limited"] == 1
     assert tally["zip_lookup.err"] == 1
-    assert tally["zip_lookup.no_key"] == 1
+    assert tally["geocode.no_key"] == 1
 
 
 # ---------- transport ----------

@@ -35,7 +35,15 @@ OUTAGE = "outage"
 # counted here; it lands in err/rate_limited/outage under the same tool name, so
 # `all.key_issued` never overstates what went out.
 KEY_ISSUED = "key_issued"
-STATUSES = (OK, ERR, RATE_LIMITED, NO_KEY, OUTAGE, KEY_ISSUED)
+# Keyless trial calls, so /healthz can tell them apart from keyed ones — the plan
+# counts stranger completions and explicitly does not count keyless MCP calls, and
+# `all.ok` has always meant "a data call answered", keyed or not. A trial call that
+# was refused (out of calls, over the global cap) or that came back without data is
+# a denial; one that served data is an ok. trial.py writes the per-call journal line
+# with the hashed address; this is only the tally.
+TRIAL_OK = "trial_ok"
+TRIAL_DENIED = "trial_denied"
+STATUSES = (OK, ERR, RATE_LIMITED, NO_KEY, OUTAGE, KEY_ISSUED, TRIAL_OK, TRIAL_DENIED)
 
 
 def record(tool: str, status: str) -> None:

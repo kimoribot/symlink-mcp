@@ -19,7 +19,7 @@ from urllib.parse import quote
 
 import httpx
 
-from . import config, counts
+from . import config, counts, trial
 from mcp.server.mcpserver.exceptions import ToolError
 
 _client: httpx.AsyncClient | None = None
@@ -44,14 +44,9 @@ def client() -> httpx.AsyncClient:
 
 
 def key_error() -> ToolError:
-    return ToolError(
-        "No Symlink Data API key was supplied. This server has no key of its own on "
-        "purpose, so it uses yours: pass `api_key` as a tool argument, or send an "
-        f"`Authorization: Bearer <key>` header. No key yet? Call the `{config.KEY_TOOL}` "
-        "tool with an email and a one-line purpose and it returns a working key in the "
-        f"result, right now — free, no card, 100 requests a day. (A key also works from "
-        f"the web form: {config.KEY_FORM})"
-    )
+    """The answer for a caller with no key. The copy is config.KEY_PROMPT, which
+    app/trial.py ends a trial with too."""
+    return ToolError(config.KEY_PROMPT)
 
 
 def resolve_key(api_key: str | None, headers: Any) -> str:
@@ -74,20 +69,53 @@ def resolve_key(api_key: str | None, headers: Any) -> str:
     return ""
 
 
-async def fetch(tool: str, path: str, key: str, params: dict[str, Any] | None = None) -> str:
-    """GET `path` upstream with `key`, and hand back the JSON as text.
+async def fetch(tool: str, path: str, key: str, ip: str,
+                params: dict[str, Any] | None = None) -> str:
+    """GET `path` upstream and hand back the JSON as text — keyed, or on the trial.
+
+    With a key this is the plain proxy call it has always been; the trial changes
+    nothing for a caller who has one. Without a key the caller is on the keyless
+    trial (app/trial.py): the store's own demo tier, five calls a day per address
+    under a shared daily cap, and every reply — data or refusal — names the way to
+    get a key. A tool outside the trial set gets the key prompt and no upstream
+    call at all, because there is nothing cheap to show and nothing to charge.
 
     Returns a JSON string rather than a dict on purpose: the upstream bodies are
     heterogeneous, and a string result means the SDK does not try to derive and
     validate an output schema for each tool. Every MCP client renders text.
     """
-    if not key:
+    if key:
+        return await _forward(tool, path, params, {"X-API-Key": key})
+
+    if not trial.eligible(tool):
         counts.record(tool, counts.NO_KEY)
         raise key_error()
 
+    refused = trial.begin(tool, ip)
+    if refused:
+        counts.record(tool, counts.TRIAL_DENIED)
+        raise ToolError(trial.denial(tool, ip, refused))
+
+    try:
+        body = await _forward(tool, path, params, trial.DEMO_HEADERS)
+    except ToolError as exc:
+        # Nothing was served, so the call is given back — the store gives its own
+        # demo request back on exactly these failures, so the two budgets stay in
+        # step. The caller still gets the key prompt, with the same note in it.
+        trial.refund(tool, ip)
+        counts.record(tool, counts.TRIAL_DENIED)
+        raise ToolError(trial.rejection(tool, ip, str(exc))) from None
+    counts.record(tool, counts.TRIAL_OK)
+    trial.succeeded(tool, ip)
+    return trial.decorate(body, trial.note(tool, ip))
+
+
+async def _forward(tool: str, path: str, params: dict[str, Any] | None,
+                   headers: dict[str, str]) -> str:
+    """One GET upstream: its answer as text, or a ToolError an agent can act on."""
     query = {k: v for k, v in (params or {}).items() if v is not None and v != ""}
     try:
-        response = await client().get(path, params=query, headers={"X-API-Key": key})
+        response = await client().get(path, params=query, headers=headers)
     except httpx.TimeoutException:
         counts.record(tool, counts.OUTAGE)
         # Deliberately does not promise the call was free. We gave up; the API may

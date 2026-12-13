@@ -66,7 +66,48 @@ Counting keeps the two apart: `all.key_issued` in `/healthz` counts keys this se
 caused to be issued, which is the only thing distinguishing an MCP-issued key from a
 web-form one. A refused request is not counted as an issuance.
 
-## Discovery, before you connect
+## No key at all: five trial calls a day
+
+An agent that arrives with no key used to get one answer — "here's the form" — and
+vanish. Four `zip_search` calls bounced that way on Dec 12 2026 and none came back
+with a key. So six cheap tools answer keyless: **`zip_lookup`, `zip_search`,
+`holidays` (US), `fx_rates`, `fx_convert`, `weather_forecast`** — five calls a day
+per address, under a cap for the server as a whole.
+
+A trial call is not our data and not a free pass: it goes to the store's own keyless
+demo tier, the one `/api/reference` uses, which covers only endpoints answered from
+data the store already holds or from one cached feed shared by every caller, and
+which the store caps itself. Everything else here — geocode, weather alerts, VIN,
+recalls, tides — calls an upstream per query or shares a tight third-party quota, and
+still needs a key. `request_api_key` is never gated: asking for a key is the one
+thing that has to work keyless.
+
+Every trial reply, including the ones that say no, ends with the way out:
+
+> Keyless trial call on zip_lookup: 4 of 5 left today for this address. For
+> unlimited calls, call the `request_api_key` tool … or use
+> https://symlink.online/api#keyform.
+
+On a successful call that line is a `trial` field inside the JSON, so an agent that
+parses the body still can.
+
+**Which address.** The caller is the last hop our own Caddy saw — what uvicorn
+resolves with `--proxy-headers`, which the systemd unit sets. Behind Cloudflare that
+hop is a Cloudflare edge, and only there does `CF-Connecting-IP` carry the caller's
+real address: anyone who skips Cloudflare and reaches Caddy directly can put any
+address in that header, and a trial counted against a stranger's address is a trial
+nobody is spending. So the header is believed only when the peer is in Cloudflare's
+published ranges (vendored in `app/trial.py`; `SYMLINK_CF_CIDRS` overrides). The
+journal gets a salted hash, never the address: `keyless_trial ok ip=<hash>
+tool=zip_lookup`.
+
+**The numbers to know.** `SYMLINK_TRIAL_PER_IP` (5) and `SYMLINK_TRIAL_GLOBAL_DAILY`
+(25). The global one is not free to raise on its own: every trial call reaches the
+store from this box's single address, so the store counts all MCP trial users as one
+visitor and spends its 25-a-day demo allowance on all of them together — a bigger
+number here moves the wall into the store's 429 rather than past it. Counters are in
+memory, reset at midnight UTC and on restart, which is deliberate at this scale: no
+DB, nothing to keep in step across a deploy. `/healthz` reports today's tally.
 
 Public, unauthenticated, no counters touched — so a client or a person can find this
 server without being told where it is:
@@ -109,6 +150,11 @@ twelve need, and it is listed first so a client finds it before a call fails.
 | `tide_stations` | `/v1/tides/stations` | Nearest NOAA stations, with their ids |
 | `tide_predictions` | `/v1/tides/predictions` | Tide highs and lows at a station |
 
+Six of them answer keyless on the trial — `zip_lookup`, `zip_search`, `holidays`,
+`fx_rates`, `fx_convert`, `weather_forecast` — see
+[No key at all](#no-key-at-all-five-trial-calls-a-day). The rest need a key because
+they cost an upstream call each time.
+
 Every upstream response carries its own `source`, `source_url` and `license`, and
 this server passes them through untouched.
 
@@ -119,6 +165,7 @@ app/main.py       the ASGI app: /mcp and /healthz
 app/discovery.py  the public discovery documents, generated from server.json
 app/tools.py      the thirteen tools
 app/upstream.py   the one httpx call, and how its failures become agent-readable errors
+app/trial.py      the keyless trial: who counts as the caller, and how many calls they have
 app/config.py     settings, all with working defaults
 app/counts.py     count-only logging — never a key, never an argument
 tests/            offline; a fake upstream stands in for symlink.online
@@ -171,3 +218,11 @@ that file about the NXDOMAIN tombstone.
 
 This server's domain is watched by [Zonewatch](https://zonewatch.symlink.online) — expiry, TLS and
 email-security status, checked continuously.
+
+`/healthz` carries the tallies: `counts` is per-tool outcomes since start (with
+`trial_ok` / `trial_denied` kept apart from `ok`, because a keyless call is not a
+completion), and `trial` is today's keyless trial — the two caps, how much of the
+global one is spent, and how many addresses used it. Counts only, never an address.
+The journal gets one line per trial call (`keyless_trial ok ip=<hash>
+tool=zip_lookup`), which is what distinguishes a trial call from a keyed one when
+the numbers are read back.

@@ -85,6 +85,13 @@ BUILT_WITH = "Symlink builds with AI."
 SELF_SERVE = ("Call the request_api_key tool with an email and a one-line purpose and it "
               "returns a working key in the result — free, instant, no card, no signup, "
               "100 requests a day.")
+# The keyless trial, next to the key requirement wherever a client reads it before its
+# first call. Same reason as SELF_SERVE: "you need a key" is where a client gives up,
+# and this is the sentence that says it can see real data first. The list is the store's
+# keyless demo set as checked Dec 13 2026; app/trial.py is the code that enforces it.
+TRIAL = ("No key yet? Six cheap tools — zip_lookup, zip_search, holidays, fx_rates, "
+         "fx_convert, weather_forecast — answer keyless for the first 5 calls a day "
+         "per address.")
 PRICING_TIERS = [
     {"name": "Free", "price": "$0", "limits": "100 requests a day, 60 a minute"},
     {"name": "Plus", "price": "$5 a month", "limits": "10,000 requests a day, 600 a minute"},
@@ -208,8 +215,8 @@ def server_card() -> dict[str, Any]:
             "description": (
                 "A Symlink Data API key as a bearer token. Not needed to connect or to "
                 "list tools; every tool call needs one. You can pass it as the api_key "
-                f"argument on any tool instead. Don't have one? {SELF_SERVE} The web "
-                f"form issues the same key at {KEY_FORM}."
+                f"argument on any tool instead. {TRIAL} Don't have one? {SELF_SERVE} The "
+                f"web form issues the same key at {KEY_FORM}."
             ),
             "isRequired": False,
             "isSecret": True,
@@ -235,7 +242,9 @@ def server_card() -> dict[str, Any]:
     card["_meta"] = {
         entry["name"]: {
             "authentication": {
-                "required": "Every tool call. Connecting and tools/list do not need a key.",
+                "required": ("Every tool call, except six cheap tools that answer "
+                             "keyless for the first 5 calls a day per address. Connecting "
+                             "and tools/list do not need a key."),
                 "how": ("Pass it as the api_key argument on any tool, or send "
                         "Authorization: Bearer <key> on the connection if your client "
                         "can set headers."),
@@ -276,7 +285,7 @@ def mcp_json() -> dict[str, Any]:
             # card: whoever is setting this up should learn about it before the first
             # call fails, not after.
             "Every tool call needs a Symlink Data API key. No key yet? " + SELF_SERVE
-            + f" The web form issues the same key at {KEY_FORM}. Pass it as the api_key "
+            + f" The web form issues the same key at {KEY_FORM}. {TRIAL} Pass it as the api_key "
             'argument on any tool, or add "headers": {"Authorization": "Bearer <your '
             'key>"} to the server entry if your client supports headers. Plus is $5 a '
             f"month, Business is $49 a month at {PRICING_URL}. {BUILT_WITH}"

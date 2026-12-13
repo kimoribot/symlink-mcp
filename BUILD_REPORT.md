@@ -11,12 +11,12 @@ get a key without leaving the session. Several lines in the first round were tru
 written and are now out of date; each is marked `[superseded]` rather than quietly
 rewritten.
 
-## Where it stands now (Dec 12 2026, after all three rounds)
+## Where it stands now (Dec 13 2026, after the keyless-trial round)
 
 | Piece | State |
 | --- | --- |
 | `projects/mcp-server` — app, 13 tools, tests, deploy files | done, committed on `main` |
-| Offline test suite | **65 passed**, no network |
+| Offline test suite | **83 passed**, no network |
 | App + venv on the VPS (`/home/symlink/mcp`) | deployed by `deploy/deploy.sh` |
 | `mcp.service` (systemd) | **installed, `enabled`, `active`** — the operator ran the root step |
 | Caddy block for `mcp.symlink.online` | **applied** — `https://` answers with a real certificate |
@@ -24,7 +24,137 @@ rewritten.
 | `https://mcp.symlink.online/mcp` | **live** — `tools/list` returns 13 tools over public TLS |
 | Registry listing `io.github.kimoribot/symlink-data@1.0.0` | published, `active`, `isLatest: true` |
 | Discovery files (card, mcp.json, ai-catalog, robots) | **live and verified**, see below |
+| Keyless trial (6 tools, 5 calls/IP/day) | **live and verified** from outside, see below |
 | Public mirror `github.com/kimoribot/symlink-mcp` | `origin` of this checkout; pushed with each round |
+
+## Keyless trial (Dec 13 2026, `briefs/2026-12-13-mcp-keyless-trial.md`)
+
+Four outside `zip_search` calls hit the key wall and none came back with a key. A key
+is free and instant, but that is not evidence — an agent has to see real data once.
+So six cheap tools now answer keyless: **5 calls per address per UTC day**, under a
+cap for the whole server, and every trial reply (data *or* refusal) names
+`request_api_key` and https://symlink.online/api#keyform.
+
+`app/trial.py` is the whole feature: who counts as the caller, how many calls they
+have, and the note. `upstream.fetch` is the policy layer now — a key goes through
+`_forward` exactly as before, keyless goes through the gate — and `tools.py` passes
+`trial.identify(context)` on all twelve data calls so no tool has to know which path
+it is on.
+
+### Where the free data actually comes from
+
+The brief said "the ones already keyless-capable in design", and the store already had
+that: `/api/reference`'s **keyless demo** (`store-fx/app/dataapi/demo.py`) — ask with
+`X-Symlink-Demo: 1` + `Sec-Fetch-Site: same-origin`, and `serve()` answers from the
+endpoints in `catalog.DEMO`, which are the ones answered from data the store holds or
+one cached feed shared by every caller. The store caps it itself (25 per source IP per
+UTC day, a site-wide daily cap, a burst limit) and its answers carry `"demo": true`.
+Nothing is minted or bypassed here; the store keeps every limit.
+
+Which of the twelve are in it was checked against the live store, not read off a list:
+`/v1/zip/{zip}`, `/v1/zip/search`, `/v1/fx/latest`, `/v1/fx/convert`,
+`/v1/holidays/us` and `/v1/weather/point` answer 200 with `x-symlink-demo: true`;
+`/v1/geocode`, `/v1/weather/alerts`, `/v1/tides/*` and `/v1/vehicles/*` answer 401
+"this endpoint isn't in the keyless demo". So `TRIAL_TOOLS` is those six. `holidays`
+is in for the US only — the store's demo set lists the literal `/v1/holidays/us` — and
+a keyless `country: "DE"` comes back from the store as a refusal, which gives the
+trial call back (see refund) rather than charging for it.
+
+**The one number the brief got wrong, on purpose.** It suggested a global cap of ~500.
+Every trial call reaches the store from this box's single address, so the store counts
+all MCP trial users as **one visitor** and spends its 25-a-day allowance on all of
+them together. A 500 here could never be reached; it would only move the wall into the
+store's 429. So `SYMLINK_TRIAL_GLOBAL_DAILY` defaults to **25**, matching the store,
+with the reason in a comment in both `config.py` and `trial.py`. Raising it means
+raising the store's demo allowance too, on the other box.
+
+### Who the caller is, and when `CF-Connecting-IP` is believed
+
+The peer is `request.client.host`, which is what uvicorn resolves with
+`--proxy-headers` (the systemd unit sets it, `forwarded_allow_ips` left at its default
+of loopback): the last hop our own Caddy saw, which is the one address an off-box
+caller cannot forge, because Caddy appends it. Behind Cloudflare that hop is a
+Cloudflare edge, and **only there** is `CF-Connecting-IP` the caller's real address —
+anyone who skips Cloudflare and reaches Caddy on 443 directly (which still works: the
+origin is not firewalled to CF-only) can put any address in that header, and a trial
+counted against a stranger's address is a trial nobody is spending. The ranges are
+vendored in `trial.py` from https://www.cloudflare.com/ips-v4 + ips-v6 (Dec 13 2026),
+overridable with `SYMLINK_CF_CIDRS`; a malformed entry in an override is dropped
+rather than trusted.
+
+The journal gets `keyless_trial ok ip=<hash> tool=<name>` and the same with `denied`,
+plus `reason=ip|global` so the two caps can be told apart. The hash is salted —
+`SYMLINK_IP_SALT` if set, else random per process, so the numbers cannot be lined up
+across a restart (the counters do not survive one either). `/healthz` grew a `trial`
+block (caps, `used`, `addresses`) and `counts` grew `trial_ok` / `trial_denied`, kept
+apart from `ok` because the plan counts stranger completions and explicitly does not
+count keyless calls.
+
+A trial slot is spent only when data came back: a call the store refused or could not
+serve is given back, mirroring the store's own `demo.refund`, so the two budgets stay
+in step. Counters are in memory, reset at midnight UTC and on restart — no DB, nothing
+to keep in step across a deploy, which the brief asked for and `trial.py` says so.
+
+### Verified, by running it against the public URL
+
+From this Mac, through Cloudflare, six keyless `zip_search` calls:
+
+| Call | Result |
+| --- | --- |
+| 1 | real data (14 Boulder ZIPs) + `trial` field: "4 of 5 left today for this address" |
+| 2-5 | real data, note counting down 3, 2, 1, 0 |
+| 6 | `isError` — "That is today's keyless trial used up on this address — 5 calls a day, and they reset at midnight UTC", then the key prompt with `request_api_key` and the form |
+
+Spoofing, from a peer that is not Cloudflare (curl `--resolve` straight to
+`178.104.191.79:443`, so the request never touched Cloudflare):
+
+| Attempt | Result |
+| --- | --- |
+| `CF-Connecting-IP: 8.8.8.8` | refused — counted against this Mac's real address, which was already spent |
+| `CF-Connecting-IP: 1.1.1.1` | refused, same |
+| `CF-Connecting-IP: 9.9.9.9` + `X-Forwarded-For: 104.16.0.1` (a CF range) | refused — Caddy appends the true peer after anything a client sends, so the rightmost hop is what counts |
+
+Had the header been believed, each claim would have been a fresh five-call bucket and
+all three would have returned data. The trusted side of that rule — a peer inside
+Cloudflare's ranges, where the header is the only way to tell callers apart — is
+covered offline (`test_cf_connecting_ip_is_trusted_when_the_peer_is_cloudflare`),
+because getting a second real address through Cloudflare is not something a test can
+manufacture.
+
+Journal, live: `keyless_trial ok ip=b4471cd8c15d tool=zip_search` ×5, then
+`keyless_trial denied ip=b4471cd8c15d tool=zip_search reason=ip`. No raw address
+anywhere, and no traceback — a refusal is an anticipated `ToolError`. `/healthz`
+afterwards: `{"per_day": 5, "global_per_day": 25, "used": 5, "addresses": 1}`,
+`all.trial_ok: 5`, `all.trial_denied: 5`.
+
+### Tests: 67 → 83
+
+`tests/test_trial.py`, 16 of them: the gate (call 6 refused, refused calls never reach
+upstream), the global cap, the refund, the tools outside the trial (no upstream call,
+no counter moved), `request_api_key` never gated, a keyed call untouched by any of it,
+both halves of the identity rule over HTTP plus `identify()` and `from_cloudflare()`
+directly, the trial set pinned as a policy, the journal line carrying a hash and not
+the address, `/healthz`, and the UTC rollover.
+
+Two existing tests had to move, both because they used a keyless `zip_lookup` to reach
+the key wall and `zip_lookup` is on the trial now: `test_no_key_means_no_upstream_call_…`
+and `test_the_keyless_error_names_the_tool` now use `vin_decode` and `geocode`, and the
+`no_key` line in `test_counts_separate_ok_error_and_rate_limit` uses `geocode`. That is
+the feature changing a documented behaviour, not a test being in the way.
+
+### Not verified (keyless-trial round)
+
+- The refund path live (a trial call the store refused giving the slot back) and the
+  global cap live (would need 26 trial calls from 6 addresses today). Both are covered
+  offline with the caps monkeypatched; live they were only reachable as far as the
+  single-address budget allowed.
+- The store's own demo behaviour under load — its burst limit (10/60s per source IP)
+  will bite all MCP trial users together before ours does, since they share one
+  address at the store. Not fixed here: it is the store's limit doing its job, same
+  shape as the shared key-request budget above.
+- `holidays` with a non-US country keyless: expected refusal, reasoned from the
+  store's route table and its 401 copy, not exercised live (this address's five were
+  spent by the time it was thought of).
 
 ## Self-serve key (Dec 12 2026, `briefs/2026-12-12-mcp-selfserve-key-tool.md`)
 

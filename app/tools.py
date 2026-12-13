@@ -14,7 +14,12 @@ instead arrive as an `Authorization: Bearer` header on the MCP connection, which
 is where a client that can set headers should put it; the argument exists because
 many clients cannot. Either way it is the caller's own free key — this server
 holds none of its own. `request_api_key` is the one tool that takes no key: asking
-for one is the single thing that has to work without it.
+for one is the single thing that has to work without it. With no key at all, six of
+these tools answer on the keyless trial — see app/trial.py for which and why.
+
+Every call also passes `trial.identify(context)`, the address a keyless call is
+counted against. It goes on every call, keyed or not, so no tool has to know which
+path it is on; a keyed call never looks at it.
 
 Parameter order matters: `context` first (the SDK injects it and keeps it out of
 the input schema), then the required arguments, then the optional ones. A default
@@ -28,7 +33,7 @@ from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from . import config, upstream
+from . import config, trial, upstream
 
 Key = Annotated[
     str | None,
@@ -108,7 +113,7 @@ def register(mcp) -> None:
         Returns alert headlines, severity, urgency and the hours each one runs.
         """
         return await upstream.fetch(
-            "weather_alerts", "/v1/weather/alerts", upstream.resolve_key(api_key, context.headers),
+            "weather_alerts", "/v1/weather/alerts", upstream.resolve_key(api_key, context.headers), trial.identify(context),
             {"state": state, "lat": lat, "lon": lon})
 
     @mcp.tool()
@@ -128,7 +133,7 @@ def register(mcp) -> None:
         them. Returns temperature, wind, precipitation and pressure per hour.
         """
         return await upstream.fetch(
-            "weather_forecast", "/v1/weather/point", upstream.resolve_key(api_key, context.headers),
+            "weather_forecast", "/v1/weather/point", upstream.resolve_key(api_key, context.headers), trial.identify(context),
             {"lat": lat, "lon": lon, "hours": hours, "units": units, "model": model,
              "wind_unit": wind_unit})
 
@@ -141,7 +146,7 @@ def register(mcp) -> None:
         """Turn a ZIP code into city, state, county and centre coordinates. Source: GeoNames."""
         return await upstream.fetch(
             "zip_lookup", f"/v1/zip/{upstream.segment(zip, r'[0-9]{5}', 'ZIP code')}",
-            upstream.resolve_key(api_key, context.headers))
+            upstream.resolve_key(api_key, context.headers), trial.identify(context))
 
     @mcp.tool()
     async def zip_search(
@@ -153,7 +158,7 @@ def register(mcp) -> None:
     ) -> str:
         """Find every ZIP code that serves a city."""
         return await upstream.fetch(
-            "zip_search", "/v1/zip/search", upstream.resolve_key(api_key, context.headers),
+            "zip_search", "/v1/zip/search", upstream.resolve_key(api_key, context.headers), trial.identify(context),
             {"city": city, "state": state, "limit": limit})
 
     @mcp.tool()
@@ -169,7 +174,7 @@ def register(mcp) -> None:
         Use this before weather_forecast or tide_predictions, which take a lat and lon.
         """
         return await upstream.fetch(
-            "geocode", "/v1/geocode", upstream.resolve_key(api_key, context.headers),
+            "geocode", "/v1/geocode", upstream.resolve_key(api_key, context.headers), trial.identify(context),
             {"q": q, "limit": limit})
 
     @mcp.tool()
@@ -182,7 +187,7 @@ def register(mcp) -> None:
         """Public holidays for a country, with dates and names. Default country is the US."""
         return await upstream.fetch(
             "holidays", f"/v1/holidays/{upstream.segment(country or 'us', r'[A-Za-z]{2}', 'Country code')}",
-            upstream.resolve_key(api_key, context.headers), {"year": year})
+            upstream.resolve_key(api_key, context.headers), trial.identify(context), {"year": year})
 
     @mcp.tool()
     async def vin_decode(
@@ -193,7 +198,7 @@ def register(mcp) -> None:
         """Decode a VIN into make, model, year, body style, engine and plant. Source: NHTSA vPIC."""
         return await upstream.fetch(
             "vin_decode", f"/v1/vehicles/vin/{upstream.segment(vin, r'[A-Za-z0-9]{11,17}', 'VIN')}",
-            upstream.resolve_key(api_key, context.headers))
+            upstream.resolve_key(api_key, context.headers), trial.identify(context))
 
     @mcp.tool()
     async def vehicle_recalls(
@@ -205,7 +210,7 @@ def register(mcp) -> None:
     ) -> str:
         """Open recalls for a make, model and model year. Source: NHTSA."""
         return await upstream.fetch(
-            "vehicle_recalls", "/v1/vehicles/recalls", upstream.resolve_key(api_key, context.headers),
+            "vehicle_recalls", "/v1/vehicles/recalls", upstream.resolve_key(api_key, context.headers), trial.identify(context),
             {"make": make, "model": model, "year": year})
 
     @mcp.tool()
@@ -216,7 +221,7 @@ def register(mcp) -> None:
     ) -> str:
         """Exchange rate table against one base currency. Source: ECB daily reference rates."""
         return await upstream.fetch(
-            "fx_rates", "/v1/fx/latest", upstream.resolve_key(api_key, context.headers), {"base": base})
+            "fx_rates", "/v1/fx/latest", upstream.resolve_key(api_key, context.headers), trial.identify(context), {"base": base})
 
     @mcp.tool()
     async def fx_convert(
@@ -228,7 +233,7 @@ def register(mcp) -> None:
     ) -> str:
         """Convert an amount between two currencies at the ECB reference rate."""
         return await upstream.fetch(
-            "fx_convert", "/v1/fx/convert", upstream.resolve_key(api_key, context.headers),
+            "fx_convert", "/v1/fx/convert", upstream.resolve_key(api_key, context.headers), trial.identify(context),
             {"from": from_currency, "to": to_currency, "amount": amount})
 
     @mcp.tool()
@@ -244,7 +249,7 @@ def register(mcp) -> None:
         You need a station id before tide_predictions will work. Source: NOAA CO-OPS.
         """
         return await upstream.fetch(
-            "tide_stations", "/v1/tides/stations", upstream.resolve_key(api_key, context.headers),
+            "tide_stations", "/v1/tides/stations", upstream.resolve_key(api_key, context.headers), trial.identify(context),
             {"lat": lat, "lon": lon, "limit": limit})
 
     @mcp.tool()
@@ -258,6 +263,6 @@ def register(mcp) -> None:
     ) -> str:
         """Tide highs and lows at a NOAA station. Find station ids with tide_stations first."""
         return await upstream.fetch(
-            "tide_predictions", "/v1/tides/predictions", upstream.resolve_key(api_key, context.headers),
+            "tide_predictions", "/v1/tides/predictions", upstream.resolve_key(api_key, context.headers), trial.identify(context),
             {"station": upstream.segment(station, r"[A-Za-z0-9_-]{1,32}", "Station id"),
              "date": date, "days": days, "units": units})

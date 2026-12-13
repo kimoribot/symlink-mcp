@@ -24,7 +24,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.responses import JSONResponse
 
-from . import config, counts, discovery, tools
+from . import config, counts, discovery, tools, trial
 
 # Name and version come from server.json, the one manifest the registry listing,
 # the server card and this server are all built from — a version bump that edits
@@ -55,7 +55,10 @@ DESCRIPTION = (
 # can fill. Instructions are what a client reads before it calls anything.
 INSTRUCTIONS = (
     "Every data tool needs a Symlink Data API key, because this server deliberately "
-    "holds none of its own. No key yet? Call `request_api_key` with an email and a "
+    "holds none of its own — except that six cheap tools (zip_lookup, zip_search, "
+    "holidays, fx_rates, fx_convert, weather_forecast) answer keyless for the first "
+    "five calls a day from your address, so you can see real data before you get a "
+    "key. No key yet? Call `request_api_key` with an email and a "
     "one-line purpose and it returns a working key in the result — free, instant, no "
     "card, no signup, 100 requests a day resetting at midnight UTC. Then pass the key "
     "as the `api_key` argument on any tool, or send `Authorization: Bearer <key>` on "
@@ -131,6 +134,10 @@ def build() -> MCPServer:
             "upstream": config.UPSTREAM,
             "tools": [t.name for t in listed],
             "counts": counts.snapshot(),
+            # Today's keyless trial: the caps and how much of them is spent. Counts
+            # only — the addresses themselves are never held past the in-memory
+            # counter and never written out (see app/trial.py).
+            "trial": trial.snapshot(),
         })
 
     return mcp
