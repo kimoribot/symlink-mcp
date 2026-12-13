@@ -187,6 +187,18 @@ async def test_the_manifest_ships_with_the_app():
         "deploy.sh must rsync server.json or the discovery routes 503 in production"
 
 
+def test_the_server_reports_the_manifest_identity():
+    """One identity, one source. The registry listing, the card, initialize and
+    /healthz all report name+version; when main.py kept its own constants, a bump
+    that edited only server.json left /mcp advertising the old number (Dec 12 2026,
+    1.0.1 on the registry vs 1.0.0 from initialize). main derives its pair from the
+    manifest now; this test fails if a hardcoded constant ever comes back."""
+    from app import main
+    m = discovery.manifest()
+    assert main.NAME == m["name"]
+    assert main.VERSION == m["version"]
+
+
 # ---------- schema conformance ----------
 
 async def test_the_card_validates_against_the_official_schema(disc):

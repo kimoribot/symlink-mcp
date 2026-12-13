@@ -26,8 +26,19 @@ from starlette.responses import JSONResponse
 
 from . import config, counts, discovery, tools
 
-NAME = "io.github.kimoribot/symlink-data"
-VERSION = "1.0.0"
+# Name and version come from server.json, the one manifest the registry listing,
+# the server card and this server are all built from — a version bump that edits
+# only server.json used to leave /mcp and /healthz advertising the old number.
+# If the manifest is broken the server still serves (same rule as the discovery
+# routes: they 503, /mcp lives), falling back to the last-known-good pair.
+# tests/test_discovery.py pins this pair against server.json so they cannot drift.
+try:
+    _MANIFEST = discovery.manifest()
+    NAME = _MANIFEST["name"]
+    VERSION = _MANIFEST["version"]
+except discovery.ManifestError:
+    NAME = "io.github.kimoribot/symlink-data"
+    VERSION = "1.0.0"
 
 DESCRIPTION = (
     "Twelve data tools over the Symlink Data API — US weather alerts and hourly point "
