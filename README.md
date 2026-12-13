@@ -130,9 +130,13 @@ server.json       the MCP Registry listing, and the single source the card is bu
 
 ```sh
 python3.11 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/pytest                       # offline, no network, no keys
+.venv/bin/python -m pytest             # offline, no network, no keys
 .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8063
 ```
+
+`python -m pytest`, not `pytest`: `-m` puts the repo root on `sys.path`, which is how
+`from app import ...` resolves in the tests. The bare console script does not, and the
+suite dies at import with `No module named 'app'`.
 
 The tests run the real ASGI app on a real loopback socket (uvicorn in a thread)
 rather than an in-process transport, because the streamable-HTTP session manager
