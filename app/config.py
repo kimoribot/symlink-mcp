@@ -15,6 +15,17 @@ UPSTREAM = os.environ.get("SYMLINK_UPSTREAM", "https://symlink.online").rstrip("
 KEY_FORM = "https://symlink.online/api#keyform"
 PRICING = "https://symlink.online/api#pricing"
 
+# The store's own free-key endpoint, which the `request_api_key` tool proxies so a
+# client can get a key from inside the MCP session instead of being bounced to a web
+# form it cannot fill. Same origin as UPSTREAM, same store, same caps — the per-email
+# limit, the per-address limit and the global daily issuance cap all stay the store's
+# to decide; nothing is reimplemented here. See app/upstream.py `request_key`.
+KEY_REQUEST_PATH = os.environ.get("SYMLINK_KEY_REQUEST_PATH", "/v1/keys/request")
+
+# The tool that asks for a key, named once so the counter key and the copy in every
+# "you need a key" message cannot disagree about what to call it.
+KEY_TOOL = "request_api_key"
+
 # The exact upsell the brief asks for on a limit error. Kept as one constant so
 # the test can assert on the whole phrase rather than a fragment.
 FREE_TIER_NOTE = "free tier is 100/day — Plus $5/mo at " + KEY_FORM

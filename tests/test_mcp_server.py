@@ -5,6 +5,7 @@ stranger's quota.
 from __future__ import annotations
 
 import json
+import re
 
 import httpx
 import pytest
@@ -45,7 +46,14 @@ async def test_every_tool_calls_the_endpoint_it_claims(mcp, fake):
 
 async def test_tool_list_matches_the_wiring_table(mcp):
     names = {t["name"] for t in await mcp.tools()}
-    assert names == set(WIRING), names ^ set(WIRING)
+    assert names == set(WIRING) | {config.KEY_TOOL}, names ^ (set(WIRING) | {config.KEY_TOOL})
+
+
+async def test_the_key_tool_is_listed_first(mcp):
+    """tools/list order is the only chance to be found before a call fails, and a
+    client reads the list before it calls anything — so the way to get a key leads."""
+    names = [t["name"] for t in await mcp.tools()]
+    assert names[0] == config.KEY_TOOL, names
 
 
 async def test_optional_and_required_arguments_are_what_the_api_expects(mcp):
@@ -59,9 +67,17 @@ async def test_optional_and_required_arguments_are_what_the_api_expects(mcp):
     # api_key is never required: it may ride in the Authorization header instead.
     for name, tool in by_name.items():
         assert "api_key" not in (tool["inputSchema"].get("required") or []), name
-        assert "api_key" in tool["inputSchema"]["properties"], name
         # context is the server's own; it must never appear as caller input.
         assert "context" not in tool["inputSchema"]["properties"], name
+    # Every data tool can take a key. The key tool must not: asking for a key is the
+    # one thing that has to work without one, and an api_key argument on it would
+    # tell a client it needed a key to get a key.
+    for name, tool in by_name.items():
+        if name != config.KEY_TOOL:
+            assert "api_key" in tool["inputSchema"]["properties"], name
+    key_tool = by_name[config.KEY_TOOL]["inputSchema"]
+    assert key_tool["required"] == ["email", "purpose"], key_tool
+    assert "api_key" not in key_tool["properties"]
 
 
 async def test_query_parameters_are_forwarded_and_blanks_dropped(mcp, fake):
@@ -170,6 +186,191 @@ async def test_a_dead_upstream_is_a_message_not_a_traceback(mcp, monkeypatch):
     assert counts.snapshot().get("zip_lookup.outage") == 1
 
 
+# ---------- self-serve key requests ----------
+#
+# The whole point of these: an MCP client used to connect fine, call a tool, and get
+# told to fill a web form no agent can fill. So the suite covers the way out — that it
+# works, that the store's own refusals survive the trip, and that a key passing through
+# this process to hand it to its owner still never reaches a log.
+
+ISSUED = {"key": "f" * 32, "daily_limit": 100,
+          "note": "free key, 100 requests/day (UTC). Shown once — store it now."}
+
+
+async def test_the_key_tool_proxies_the_store_endpoint(mcp, fake):
+    """Not a key minted here. One POST to the store's own endpoint, so every cap the
+    store has stays the store's to enforce."""
+    fake.default = (200, ISSUED, {})
+    out = await mcp.call_ok(config.KEY_TOOL, {"email": "dev@example.com",
+                                              "purpose": "tide tables for a sailing app"})
+    sent = fake.last()
+    assert sent.method == "POST"
+    assert sent.url.path == "/v1/keys/request"
+    assert json.loads(sent.content) == {"email": "dev@example.com",
+                                         "purpose": "tide tables for a sailing app"}
+    body = json.loads(out["text"])
+    assert body["key"] == "f" * 32, "the key has to reach the caller that asked for it"
+    # The store's own words pass through; only `next_step` is added here.
+    assert body["daily_limit"] == 100 and body["note"] == ISSUED["note"]
+    assert config.KEY_TOOL not in body["next_step"] and "api_key" in body["next_step"]
+
+
+async def test_a_key_from_the_tool_works_on_a_data_call_immediately(mcp, fake):
+    """The session the brief describes, end to end offline: no key, ask for one, use it
+    on a real tool, get data back — with no web form anywhere in between."""
+    fake.default = (200, ISSUED, {})
+    issued = json.loads((await mcp.call_ok(config.KEY_TOOL, {"email": "a@b.co",
+                                                             "purpose": "trying it"}))["text"])
+    fake.default = (200, {"data": {"zip": "80202", "city": "Denver"}}, {})
+    out = await mcp.call_ok("zip_search", {"city": "Denver", "api_key": issued["key"]})
+    assert json.loads(out["text"])["data"]["city"] == "Denver"
+    assert fake.last().headers["x-api-key"] == "f" * 32
+
+
+async def test_the_store_refusal_comes_through_untouched(mcp, fake):
+    """The store's sentences are the accurate ones about its own endpoint."""
+    fake.script(422, {"detail": "send {email, purpose}"})
+    out = await mcp.call(config.KEY_TOOL, {"email": "dev@example.com", "purpose": "x"})
+    assert out["is_error"] and "send {email, purpose}" in out["text"]
+
+
+async def test_the_per_email_cap_message_reaches_the_caller(mcp, fake):
+    """The store's real 409, body and all. `help` is the actionable part, so it must
+    survive; so must the limit, which is the store's number, not one copied here."""
+    fake.script(409, {"detail": {
+        "error": "this email already has free keys", "limit": 2,
+        "help": "Create an account at https://symlink.online/account to manage keys, "
+                "or ask at https://symlink.online/help to replace a lost one."}})
+    out = await mcp.call(config.KEY_TOOL, {"email": "dev@example.com", "purpose": "weather"})
+    assert out["is_error"]
+    assert "this email already has free keys" in out["text"]
+    assert "at most 2 active free keys" in out["text"]
+    assert "https://symlink.online/account" in out["text"], "the store's own way out"
+    assert "keeps no copy" in out["text"], "so the agent stops asking us for the old key"
+
+
+async def test_the_shared_address_limit_is_explained_not_just_relayed(mcp, fake):
+    """Every MCP key request leaves this box from one address, so the store's
+    per-address limit is shared. A caller told only "this address" would go retrying
+    forever; they need to know the web form is limited by their own connection."""
+    fake.script(429, {"error": "too many key requests from this address; try again later"},
+                {"Retry-After": "1800"})
+    out = await mcp.call(config.KEY_TOOL, {"email": "dev@example.com", "purpose": "weather"})
+    assert out["is_error"]
+    assert "too many key requests from this address" in out["text"]
+    assert "shared" in out["text"] and config.KEY_FORM in out["text"]
+    assert "1800" in out["text"], "Retry-After should reach the caller"
+
+
+async def test_the_two_kinds_of_429_are_told_apart(mcp, fake):
+    """The endpoint answers 429 for two unrelated reasons, and the useful advice is
+    opposite: for the shared per-address limit the web form is the way out, for the
+    store-wide daily pool it is not, because that pool is the same one."""
+    fake.script(429, {"detail": {"error": "daily key issuance limit reached", "limit": 50,
+                                 "resets": "next UTC day"}})
+    global_cap = await mcp.call(config.KEY_TOOL, {"email": "dev@example.com", "purpose": "x"})
+    assert "daily key issuance limit reached" in global_cap["text"]
+    assert "50" in global_cap["text"], "the store's own number, not one copied here"
+    assert "web form spends the same pool" in global_cap["text"]
+    assert "shared address" not in global_cap["text"], "wrong reason for this refusal"
+
+    fake.script(429, {"error": "too many key requests from this address; try again later"},
+                {"Retry-After": "60"})
+    per_address = await mcp.call(config.KEY_TOOL, {"email": "dev@example.com", "purpose": "x"})
+    assert "shared address" in per_address["text"]
+    assert config.KEY_FORM in per_address["text"], "here the web form IS the way out"
+
+
+async def test_a_malformed_email_or_blank_purpose_sends_nothing(mcp, fake):
+    """Checked here because a typo would otherwise spend one of the shared per-address
+    requests for the hour. Not a second policy: the store refuses these too."""
+    for arguments in ({"email": "no-at-sign", "purpose": "x"},
+                      {"email": "me@localhost", "purpose": "x"},
+                      {"email": "   ", "purpose": "x"},
+                      {"email": "dev@example.com", "purpose": "   "}):
+        out = await mcp.call(config.KEY_TOOL, arguments)
+        assert out["is_error"], arguments
+    assert fake.requests == [], "a request the store would refuse must not be sent"
+
+
+async def test_a_200_with_no_key_in_it_is_not_reported_as_success(mcp, fake):
+    """Whatever the status line said. Also the path that must not print the body."""
+    fake.script(200, {"detail": "issued out of band"}, {})
+    out = await mcp.call(config.KEY_TOOL, {"email": "dev@example.com", "purpose": "x"})
+    assert out["is_error"] and "without a key" in out["text"]
+
+
+async def test_a_key_never_appears_in_logs_or_healthz(mcp, fake, capsys):
+    """The privacy promise, tested on the one flow where a key is in the house.
+
+    Handing the caller their key is the whole job; logging it is the one thing that
+    would turn a proxy into a place stranger keys are stolen from.
+    """
+    secret = "e" * 32
+    fake.default = (200, {"key": secret, "daily_limit": 100, "note": "shown once"}, {})
+    out = await mcp.call_ok(config.KEY_TOOL, {"email": "dev@example.com", "purpose": "x"})
+    assert secret in out["text"], "the caller must actually get the key"
+    fake.script(409, {"detail": {"error": "this email already has free keys", "limit": 2}})
+    await mcp.call(config.KEY_TOOL, {"email": "dev@example.com", "purpose": "x"})
+    logged = capsys.readouterr().out
+    assert secret not in logged, "the count log leaked a key"
+    assert secret not in (await mcp.get("/healthz")).text
+    assert secret not in " ".join(counts.snapshot())
+    assert "dev@example.com" not in logged, "an email is caller input; it stays out too"
+
+
+async def test_key_requests_are_counted_apart_from_data_calls(mcp, fake):
+    """Honest counting: `all.key_issued` is what this server got issued, which is the
+    only thing that tells an MCP-issued key from a web-form one. A refusal is not an
+    issuance, and none of it may disturb the data-call tallies beside it."""
+    fake.default = (200, ISSUED, {})
+    await mcp.call_ok(config.KEY_TOOL, {"email": "a@b.co", "purpose": "x"})
+    await mcp.call_ok("zip_lookup", {"zip": "80202", "api_key": "0" * 32})
+    fake.script(409, {"detail": {"error": "this email already has free keys", "limit": 2}})
+    await mcp.call(config.KEY_TOOL, {"email": "c@d.co", "purpose": "x"})
+    tally = counts.snapshot()
+    assert tally[f"{config.KEY_TOOL}.key_issued"] == 1
+    assert tally["all.key_issued"] == 1, "a refused request must not count as issued"
+    assert tally[f"{config.KEY_TOOL}.err"] == 1
+    assert tally["zip_lookup.ok"] == 1 and tally["all.ok"] == 1, "data tallies untouched"
+
+
+async def test_a_key_request_that_times_out_says_no_key_arrived(mcp, monkeypatch):
+    from app import upstream as up
+
+    async def slow(*a, **k):
+        raise httpx.ReadTimeout("too slow")
+
+    monkeypatch.setattr(up.client(), "post", slow)
+    counts.reset()
+    from mcp.server.mcpserver.exceptions import ToolError
+    with pytest.raises(ToolError) as exc:
+        await up.request_key(config.KEY_TOOL, "dev@example.com", "x")
+    assert "no key reached you" in str(exc.value)
+    assert counts.snapshot().get(f"{config.KEY_TOOL}.outage") == 1
+
+
+# ---------- being found before failing ----------
+
+async def test_the_keyless_error_names_the_tool(mcp, fake):
+    """The message an agent sees when it called a data tool with no key. It used to
+    end at a URL; now it names the tool that fixes it, in the same breath."""
+    out = await mcp.call("zip_lookup", {"zip": "80202"})
+    assert out["is_error"]
+    assert config.KEY_TOOL in out["text"], out["text"]
+    assert config.KEY_FORM in out["text"], "the web form still works; both are offered"
+
+
+async def test_the_initialize_instructions_lead_a_client_to_the_tool(mcp):
+    """Instructions are what a client reads before it calls anything — the one place
+    a client can be told about the free key before it fails a call looking for one."""
+    result = await mcp.rpc("initialize", {
+        "protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": {"name": "pytest", "version": "0"}})
+    assert config.KEY_TOOL in result["instructions"]
+    assert "$5 a month" in result["instructions"] and "$49 a month" in result["instructions"]
+
+
 # ---------- what agents actually send ----------
 
 async def test_arguments_the_descriptions_show_as_numbers_are_accepted(mcp, fake):
@@ -265,8 +466,14 @@ async def test_healthz_reports_the_tools_it_serves(mcp):
     assert response.status_code == 200
     body = response.json()
     assert body["ok"] is True
-    assert len(body["tools"]) == len(WIRING)
-    assert "api_key" not in json.dumps(body)
+    # The twelve data tools plus the one that hands out a key.
+    assert len(body["tools"]) == len(WIRING) + 1
+    # This used to be `"api_key" not in json.dumps(body)`, which was always a loose way
+    # of saying "no key in here" and became a false alarm the moment a tool was named
+    # request_api_key. So test the two things actually meant: nothing key-shaped, and
+    # counts that are only ever tool.status tallies.
+    assert not re.search(r"\b[0-9a-f]{32}\b", response.text), "healthz is key-shaped"
+    assert all("." in k and isinstance(v, int) for k, v in body["counts"].items())
 
 
 async def test_no_network_is_reachable_from_the_tests(monkeypatch):

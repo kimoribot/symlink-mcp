@@ -21,7 +21,10 @@ REMOTE=symlink@$VPS
 DEST=/home/symlink/mcp
 PORT=8063
 HOSTNAME_PUBLIC=mcp.symlink.online
-EXPECTED_TOOLS=12
+# Twelve data tools plus request_api_key, the tool that hands out a free key.
+# tests/test_discovery.py reads this same line, so the number a deploy refuses to
+# finish without and the number the suite demands cannot drift apart.
+EXPECTED_TOOLS=13
 
 [ -f "$KEY" ] || { echo "!! deploy key not found at $KEY"; exit 1; }
 

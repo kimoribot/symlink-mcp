@@ -26,7 +26,16 @@ ERR = "err"
 RATE_LIMITED = "rate_limited"
 NO_KEY = "no_key"
 OUTAGE = "outage"
-STATUSES = (OK, ERR, RATE_LIMITED, NO_KEY, OUTAGE)
+# A free key this server caused the store to issue, by proxying /v1/keys/request.
+# Deliberately its own event rather than an `ok`: `all.ok` has always meant "a data
+# call answered", and folding key requests into it would quietly change what that
+# number has meant since launch. It is also the only way to tell an MCP-issued key
+# apart from a web-form one — the store logs both the same way, so this counter is
+# the whole difference. A refused request (cap hit, bad email, store down) is NOT
+# counted here; it lands in err/rate_limited/outage under the same tool name, so
+# `all.key_issued` never overstates what went out.
+KEY_ISSUED = "key_issued"
+STATUSES = (OK, ERR, RATE_LIMITED, NO_KEY, OUTAGE, KEY_ISSUED)
 
 
 def record(tool: str, status: str) -> None:

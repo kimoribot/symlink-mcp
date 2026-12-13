@@ -34,17 +34,24 @@ DESCRIPTION = (
     "forecasts, ZIP code lookup and search, address geocoding, public holidays by "
     "country, VIN decoding, NHTSA vehicle recalls, ECB exchange rates with "
     "conversion, and NOAA tide stations and predictions. Every response carries its "
-    "source and licence. Bring your own key: it is free, instant and 100 requests a "
-    "day at https://symlink.online/api#keyform. Symlink builds with AI."
+    "source and licence. Bring your own key, or ask for one in-session: the "
+    "request_api_key tool returns a working free key immediately — no card, no "
+    "signup, 100 requests a day. Symlink builds with AI."
 )
 
+# Leads with how to get a key, because that is the first thing every client of this
+# server needs and the one thing that used to end a session at a web form no agent
+# can fill. Instructions are what a client reads before it calls anything.
 INSTRUCTIONS = (
-    "Every tool needs a Symlink Data API key, because this server deliberately holds "
-    "none of its own. Pass it as the `api_key` argument on any tool, or send "
-    "`Authorization: Bearer <key>` on the connection if your client can set headers. "
-    "A key is free and instant at https://symlink.online/api#keyform — no card, 100 "
-    "requests a day, resetting at midnight UTC. Past the free tier, Plus is $5 a month "
-    "at https://symlink.online/api#pricing. Some endpoints chain: geocode an address to "
+    "Every data tool needs a Symlink Data API key, because this server deliberately "
+    "holds none of its own. No key yet? Call `request_api_key` with an email and a "
+    "one-line purpose and it returns a working key in the result — free, instant, no "
+    "card, no signup, 100 requests a day resetting at midnight UTC. Then pass the key "
+    "as the `api_key` argument on any tool, or send `Authorization: Bearer <key>` on "
+    "the connection if your client can set headers. The web form at "
+    "https://symlink.online/api#keyform issues the same key if you would rather use "
+    "that. Past the free tier, Plus is $5 a month and Business is $49 a month at "
+    "https://symlink.online/api#pricing. Some endpoints chain: geocode an address to "
     "get a lat and lon, then call weather_forecast; call tide_stations for a station id, "
     "then tide_predictions."
 )

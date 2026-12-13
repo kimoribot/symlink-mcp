@@ -71,6 +71,19 @@ AI_CATALOG_KIND = "mcp"
 KEY_FORM = "https://symlink.online/api#keyform"
 PRICING_URL = "https://symlink.online/api#pricing"
 BUILT_WITH = "Symlink builds with AI."
+
+# The in-session way to get a key, in one sentence, repeated in every document a
+# client reads before it calls something. What it replaces is the failure this server
+# had for its first day: a client connected fine, called a tool, and was told to fill
+# a web form — which an agent cannot do, so the call died there.
+#
+# The card cannot list tools (SEP-2127 excludes primitives on purpose, and
+# test_the_card_does_not_list_tools holds that line), so the tool is named in the
+# authentication prose instead. That is not a compromise: the auth block is precisely
+# where a client looks when a key is missing.
+SELF_SERVE = ("Call the request_api_key tool with an email and a one-line purpose and it "
+              "returns a working key in the result — free, instant, no card, no signup, "
+              "100 requests a day.")
 PRICING_TIERS = [
     {"name": "Free", "price": "$0", "limits": "100 requests a day, 60 a minute"},
     {"name": "Plus", "price": "$5 a month", "limits": "10,000 requests a day, 600 a minute"},
@@ -184,8 +197,8 @@ def server_card() -> dict[str, Any]:
             "description": (
                 "A Symlink Data API key as a bearer token. Not needed to connect or to "
                 "list tools; every tool call needs one. You can pass it as the api_key "
-                f"argument on any tool instead. Free and instant at {KEY_FORM} — no "
-                "card, 100 requests a day."
+                f"argument on any tool instead. Don't have one? {SELF_SERVE} The web "
+                f"form issues the same key at {KEY_FORM}."
             ),
             "isRequired": False,
             "isSecret": True,
@@ -193,9 +206,10 @@ def server_card() -> dict[str, Any]:
             "variables": {
                 "api_key": {
                     "description": (
-                        f"Your Symlink Data API key. Free and instant at {KEY_FORM} "
-                        "(100 requests a day, no card). Plus is $5 a month, Business "
-                        f"is $49 a month at {PRICING_URL}."
+                        "Your Symlink Data API key. No key yet? " + SELF_SERVE
+                        + f" Otherwise free and instant at {KEY_FORM} (100 requests a "
+                        f"day, no card). Plus is $5 a month, Business is $49 a month at "
+                        f"{PRICING_URL}."
                     ),
                     "isRequired": True,
                     "isSecret": True,
@@ -215,6 +229,9 @@ def server_card() -> dict[str, Any]:
                         "Authorization: Bearer <key> on the connection if your client "
                         "can set headers."),
                 "keyForm": KEY_FORM,
+                # The card's own answer for a client that has no key and no browser:
+                # there is a tool for it, and it works from inside the session.
+                "selfServe": SELF_SERVE,
                 "freeTier": "Free: $0, 100 requests a day, 60 a minute. No card, instant.",
             },
             "pricing": {"currency": "USD", "billing": "monthly",
@@ -243,11 +260,15 @@ def mcp_json() -> dict[str, Any]:
             name: {"type": remote["type"], "url": remote["url"]},
         },
         "note": (
-            "Every tool call needs a Symlink Data API key. Get one free and instant at "
-            f"{KEY_FORM} — no card, 100 requests a day. Pass it as the api_key argument "
-            'on any tool, or add "headers": {"Authorization": "Bearer <your key>"} to '
-            f"the server entry if your client supports headers. Plus is $5 a month, "
-            f"Business is $49 a month at {PRICING_URL}. {BUILT_WITH}"
+            # mcp.json is the document a human pastes and a client reads before it
+            # connects, so the self-serve path goes here too rather than only in the
+            # card: whoever is setting this up should learn about it before the first
+            # call fails, not after.
+            "Every tool call needs a Symlink Data API key. No key yet? " + SELF_SERVE
+            + f" The web form issues the same key at {KEY_FORM}. Pass it as the api_key "
+            'argument on any tool, or add "headers": {"Authorization": "Bearer <your '
+            'key>"} to the server entry if your client supports headers. Plus is $5 a '
+            f"month, Business is $49 a month at {PRICING_URL}. {BUILT_WITH}"
         ),
     }
 

@@ -2,10 +2,11 @@
 
 A remote [MCP](https://modelcontextprotocol.io) server that puts the
 [Symlink Data API](https://symlink.online/api) in front of agents that speak MCP.
-It is a thin proxy: twelve tools, each one GET on one existing public endpoint. No
+It is a thin proxy: twelve data tools, each one GET on one existing public endpoint,
+plus `request_api_key`, which hands a client a free key from inside the session. No
 accounts, no payments, no data held here. Its job is distribution — someone who
 needs tide predictions or a VIN decode from inside an agent finds our API through
-it and gets a free key.
+it and gets a free key without leaving the session to do it.
 
 - Endpoint: `https://mcp.symlink.online/mcp` (streamable HTTP)
 - Registry listing: `io.github.kimoribot/symlink-data` on
@@ -15,7 +16,7 @@ it and gets a free key.
 
 ## Bring your own key
 
-**This server holds no API key of its own.** Every tool call forwards the caller's
+**This server holds no API key of its own.** Every data call forwards the caller's
 own key to the Data API, so usage is charged to the person calling, never to us,
 and there is no admin token sitting in a service that is open to the internet.
 
@@ -37,6 +38,34 @@ A key is free, instant, no card, 100 requests a day:
 <https://symlink.online/api#pricing>. When a caller hits the limit the tool error
 says exactly that, with both links, so an agent can tell a human what to do.
 
+## No key yet: `request_api_key`
+
+Until this tool existed, every keyless call ended by pointing an agent at a web form
+it cannot fill. Now the session can finish itself:
+
+```jsonc
+{"name": "request_api_key",
+ "arguments": {"email": "dev@example.com", "purpose": "tide tables for a sailing app"}}
+→ {"key": "…", "daily_limit": 100, "note": "free key, 100 requests/day (UTC). Shown once — store it now.",
+   "next_step": "Call the tool you wanted with api_key set to this key. …"}
+```
+
+It is a **proxy**, not a mint: one `POST` to the store's own `/v1/keys/request`, so
+every limit stays the store's — at most 2 active free keys per email, a per-address
+request limit, a global cap on keys issued per UTC day, and its log of every request.
+Nothing is reimplemented here, so nothing here can be talked into issuing more than the
+store would have. The key is shown once and this server keeps no copy of it.
+
+**One honest consequence of proxying.** The store limits key requests per source
+address. A browser hits that limit as itself; every request from this MCP server
+leaves from one address, so MCP clients share that single budget. It is not routed
+around and there is no second limiter — a caller who is shut out is told so, with the
+web form named, because there the cap falls back to their own connection.
+
+Counting keeps the two apart: `all.key_issued` in `/healthz` counts keys this server
+caused to be issued, which is the only thing distinguishing an MCP-issued key from a
+web-form one. A refused request is not counted as an issuance.
+
 ## Discovery, before you connect
 
 Public, unauthenticated, no counters touched — so a client or a person can find this
@@ -56,14 +85,17 @@ card deliberately lists no tools — SEP-2127 excludes primitives because a stat
 list would drift from what `tools/list` actually returns. See `app/discovery.py` for
 why each field is where it is.
 
-## The twelve tools
+## The thirteen tools
 
 The brief's eight subjects became twelve endpoints, because four need a companion
 to be usable at all — you cannot call `tide_predictions` without a station id from
 `tide_stations`, and a forecast is what people actually want next to the alerts.
+The thirteenth is not a data endpoint: it is how a caller gets the key the other
+twelve need, and it is listed first so a client finds it before a call fails.
 
 | Tool | Upstream endpoint | What it gives you |
 | --- | --- | --- |
+| `request_api_key` | `POST /v1/keys/request` | A free working key, in the result, no signup |
 | `weather_alerts` | `/v1/weather/alerts` | Active NWS alerts, by state or by point |
 | `weather_forecast` | `/v1/weather/point` | Hourly forecast at a lat/lon |
 | `zip_lookup` | `/v1/zip/{zip}` | ZIP → city, state, county, coordinates |
@@ -85,7 +117,7 @@ this server passes them through untouched.
 ```
 app/main.py       the ASGI app: /mcp and /healthz
 app/discovery.py  the public discovery documents, generated from server.json
-app/tools.py      the twelve tools
+app/tools.py      the thirteen tools
 app/upstream.py   the one httpx call, and how its failures become agent-readable errors
 app/config.py     settings, all with working defaults
 app/counts.py     count-only logging — never a key, never an argument

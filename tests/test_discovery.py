@@ -276,6 +276,28 @@ async def test_the_copy_says_who_built_this():
         assert claim not in blob.lower(), claim
 
 
+async def test_the_discovery_documents_name_the_self_serve_path(disc):
+    """A client that has not connected yet reads these before it tries anything, so
+    this is where it learns a key is needed AND that it can get one without a browser.
+    The card may not list tools (SEP-2127), so the tool is named in the auth prose —
+    which is exactly where a client looks when it is missing a key."""
+    card = await body(disc, CARD_PATHS[0])
+    remote = card["remotes"][0]
+    auth = card["_meta"][card["name"]]["authentication"]
+    places = {
+        "header description": remote["headers"][0]["description"],
+        "api_key variable": remote["headers"][0]["variables"]["api_key"]["description"],
+        "authentication.selfServe": auth["selfServe"],
+        "mcp.json note": (await body(disc, "/.well-known/mcp.json"))["note"],
+    }
+    for where, text in places.items():
+        assert "request_api_key" in text, f"{where} does not name the tool: {text}"
+        assert "100 requests a day" in text, f"{where} drops the free tier: {text}"
+    # And the price copy is still the real price next to it, not dropped for space.
+    assert "$5 a month" in places["api_key variable"]
+    assert auth["keyForm"] == discovery.KEY_FORM
+
+
 async def test_mcp_json_is_the_shape_clients_probe_for(disc):
     payload = await body(disc, "/.well-known/mcp.json")
     assert payload["mcpServers"]["symlink-data"] == {
@@ -330,4 +352,9 @@ async def test_a_missing_manifest_503s_the_card_without_touching_mcp(disc, monke
                  "Accept": "application/json, text/event-stream",
                  "Host": "mcp.symlink.online"})
     assert response.status_code == 200
-    assert len(response.json()["result"]["tools"]) == 12
+    # Pinned to deploy.sh's own number rather than a second literal, so the count the
+    # deploy refuses to finish without and the count this test demands are one fact.
+    deploy = (pathlib.Path(__file__).resolve().parent.parent / "deploy" / "deploy.sh")
+    expected = int(re.search(r"^EXPECTED_TOOLS=(\d+)", deploy.read_text(encoding="utf-8"),
+                             re.M).group(1))
+    assert len(response.json()["result"]["tools"]) == expected
