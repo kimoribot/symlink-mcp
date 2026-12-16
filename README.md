@@ -1,5 +1,7 @@
 # Symlink Data API — remote MCP server
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-kimoribot-symlink-mcp-f6a29859/badge.svg)](https://www.tensorblock.co/mcp/servers/github-kimoribot-symlink-mcp-f6a29859)
+
 A remote [MCP](https://modelcontextprotocol.io) server that puts the
 [Symlink Data API](https://symlink.online/api) in front of agents that speak MCP.
 It is a thin proxy: twelve data tools, each one GET on one existing public endpoint,
